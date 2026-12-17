@@ -1,6 +1,6 @@
 # Self-hosted distribution before hosted SaaS
 
-**Status:** accepted
+**Status:** accepted (amended by ADR 0009: shared Product Catalog)
 
 The original business idea was a hosted SaaS. We decided to ship a **Self-Hosted Distribution** MVP instead — covering **Price Integrity Check** and **Total Spend Aggregation**, both single-user-scope features that never require another user's data — and to defer any hosted/multi-tenant service.
 
