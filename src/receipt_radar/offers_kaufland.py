@@ -50,7 +50,7 @@ def _price(text: str | None) -> Decimal | None:
 def _offer(raw: dict) -> Offer | None:
     price = _price(raw.get("formattedPrice"))
     if price is None:
-        return None  # nothing to compare
+        return None
     return Offer(
         number=raw["klNr"],
         title=(raw.get("title") or "").strip(),

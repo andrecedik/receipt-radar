@@ -168,23 +168,22 @@ export function OffersPage() {
   const [fetching, setFetching] = useState(false)
   const [fetchError, setFetchError] = useState<string | null>(null)
 
-  // Only the newest answer may update the page.
-  const latest = useRef(0)
-  const apply = (request: Promise<OffersState>): Promise<void> => {
-    const id = ++latest.current
+  const latestRequest = useRef(0)
+  const applyIfLatest = (request: Promise<OffersState>): Promise<void> => {
+    const id = ++latestRequest.current
     return request.then((s) => {
-      if (id === latest.current) setState(s)
+      if (id === latestRequest.current) setState(s)
     })
   }
 
   useEffect(() => {
-    apply(fetchOffersState()).catch((err) => setLoadError(errorText(err, "Could not load the offers.")))
+    applyIfLatest(fetchOffersState()).catch((err) => setLoadError(errorText(err, "Could not load the offers.")))
   }, [])
 
   const runFetch = () => {
     setFetching(true)
     setFetchError(null)
-    apply(fetchNow())
+    applyIfLatest(fetchNow())
       .catch((err) => setFetchError(errorText(err, "Could not fetch Kaufland's offers.")))
       .finally(() => setFetching(false))
   }
@@ -218,7 +217,7 @@ export function OffersPage() {
               </Button>
             </div>
           )}
-          <CardSettingRow state={state} onChange={(s) => apply(setCardSetting(s))} />
+          <CardSettingRow state={state} onChange={(s) => applyIfLatest(setCardSetting(s))} />
         </CardContent>
       </Card>
 
@@ -252,7 +251,7 @@ export function OffersPage() {
               <ConfirmRow
                 key={item.offer.number}
                 item={item}
-                onAnswer={(keys) => apply(confirmOffer(item.offer.number, keys))}
+                onAnswer={(keys) => applyIfLatest(confirmOffer(item.offer.number, keys))}
               />
             ))}
           </CardContent>

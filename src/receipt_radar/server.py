@@ -15,7 +15,6 @@ from collections import defaultdict
 from contextlib import asynccontextmanager
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
-from datetime import datetime
 from typing import Callable, Literal
 
 import httpx
@@ -27,15 +26,17 @@ from . import export as export_mod
 from .grocy import create_grocy_product, push_newly_ready, push_readiness, push_receipt
 from .grocy_client import GrocyClient
 from .grocy_store import GrocyProductDefaults, GrocyStore
-from .offers import RETAILER as OFFERS_RETAILER
 from .offers import (
+    RETAILER as OFFERS_RETAILER,
     CardSetting,
-    FetchedOffers,
     OfferStore,
+    card_active,
     card_detected,
     confirm,
-    has_loyalty_card,
+    ProductVerdict,
     product_label,
+    purchases_at_store,
+    refresh_offers,
     view_offers,
 )
 from .offers_kaufland import Offer, OfferPageError, fetch_offers, kaufland_store_number
@@ -154,6 +155,19 @@ class _OfferConfirmation(BaseModel):
 
 class _LoyaltyCardSetting(BaseModel):
     setting: CardSetting
+
+
+def _verdict_json(v: ProductVerdict) -> dict:
+    return {
+        "product_key": v.product_key, "product_name": v.product_name, "purchases": v.purchases,
+        "compared_price": _cents(v.compared_price), "with_card": v.with_card,
+        "per_unit": v.per_unit, "comparable": v.comparable,
+        "verdict": None if v.verdict is None else {
+            "label": v.verdict.label, "median_price": _cents(v.verdict.median_price),
+            "percent_delta": float(round(v.verdict.percent_delta, 1)),
+            "observation_count": v.verdict.observation_count,
+        },
+    }
 
 
 def _offer_summary(offer: Offer) -> dict:
@@ -555,56 +569,42 @@ def create_app(
 
     def _offers_payload() -> dict:
         receipts = store.all()
-        card = {
-            "setting": offer_store.card_setting(OFFERS_RETAILER),
-            "detected": card_detected(receipts, OFFERS_RETAILER),
-            "active": has_loyalty_card(receipts, OFFERS_RETAILER, offer_store),
-        }
+        setting = offer_store.card_setting(OFFERS_RETAILER)
+        detected = card_detected(receipts, OFFERS_RETAILER)
+        card = {"setting": setting, "detected": detected, "active": card_active(setting, detected)}
         fetched = offer_store.latest()
-        payload = {
-            "store_number": kaufland_store_number(receipts), "fetched_at": None,
-            "loyalty_card": card, "periods": [], "to_confirm": [],
-        }
         if fetched is None:
-            return payload
+            return {
+                "store_number": kaufland_store_number(receipts), "fetched_at": None,
+                "loyalty_card": card, "periods": [], "to_confirm": [],
+            }
         state = product_store.snapshot()
-        view = view_offers(fetched, receipts, state, offer_store)
+        view = view_offers(fetched, receipts, state, offer_store, card=card["active"])
         periods: dict[tuple, list[dict]] = defaultdict(list)
         for offer, verdicts in view.judged:
-            periods[(offer.sales_from, offer.sales_to)].append({
-                **_offer_summary(offer),
-                "verdicts": [
-                    {
-                        "product_key": v.product_key, "product_name": v.product_name, "purchases": v.purchases,
-                        "compared_price": _cents(v.compared_price), "with_card": v.with_card,
-                        "per_unit": v.per_unit, "comparable": v.comparable,
-                        "verdict": None if v.verdict is None else {
-                            "label": v.verdict.label, "median_price": _cents(v.verdict.median_price),
-                            "percent_delta": float(round(v.verdict.percent_delta, 1)),
-                            "observation_count": v.verdict.observation_count,
-                        },
-                    }
-                    for v in verdicts
-                ],
-            })
-        payload["fetched_at"] = fetched.fetched_at.isoformat()
-        payload["store_number"] = fetched.store_number
-        payload["periods"] = [
-            {"sales_from": start.isoformat(), "sales_to": end.isoformat(), "offers": offers}
-            for (start, end), offers in sorted(periods.items())
-        ]
-        payload["to_confirm"] = [
-            {
-                "offer": _offer_summary(offer),
-                "candidates": [
-                    {"key": key, "name": product_label(key, view.bought[key], state),
-                     "purchases": len(view.bought[key].prices)}
-                    for key in keys
-                ],
-            }
-            for offer, keys in view.to_confirm
-        ]
-        return payload
+            periods[(offer.sales_from, offer.sales_to)].append(
+                {**_offer_summary(offer), "verdicts": [_verdict_json(v) for v in verdicts]}
+            )
+        return {
+            "store_number": fetched.store_number,
+            "fetched_at": fetched.fetched_at.isoformat(),
+            "loyalty_card": card,
+            "periods": [
+                {"sales_from": start.isoformat(), "sales_to": end.isoformat(), "offers": offers}
+                for (start, end), offers in sorted(periods.items())
+            ],
+            "to_confirm": [
+                {
+                    "offer": _offer_summary(offer),
+                    "candidates": [
+                        {"key": key, "name": product_label(key, view.bought[key], state),
+                         "purchases": len(view.bought[key].prices)}
+                        for key in keys
+                    ],
+                }
+                for offer, keys in view.to_confirm
+            ],
+        }
 
     @app.get("/api/offers")
     def get_offers() -> dict:
@@ -616,10 +616,9 @@ def create_app(
         if store_number is None:
             raise HTTPException(409, detail="No Kaufland receipts yet, so there is no store to fetch offers for.")
         try:
-            offers = offer_fetcher(store_number)
+            refresh_offers(store_number, offer_fetcher, offer_store)
         except OfferPageError as exc:
             raise HTTPException(502, detail=str(exc)) from exc
-        offer_store.save_latest(FetchedOffers(store_number=store_number, fetched_at=datetime.now(), offers=offers))
         return _offers_payload()
 
     @app.post("/api/offers/confirmations")
@@ -629,8 +628,8 @@ def create_app(
         if offer is None:
             raise HTTPException(404, detail="No such offer among the offers fetched last.")
         state = product_store.snapshot()
-        view = view_offers(fetched, store.all(), state, offer_store)
-        unknown = [k for k in body.product_keys if k not in view.bought]
+        bought = purchases_at_store(store.all(), state, fetched.store_number)
+        unknown = [k for k in body.product_keys if k not in bought]
         if unknown:
             raise HTTPException(422, detail="Only Products you bought at this store can be confirmed.")
         confirm(offer_store, offer, body.product_keys, state, outbox=Outbox(store.data_dir))

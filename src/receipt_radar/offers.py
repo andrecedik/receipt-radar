@@ -16,9 +16,11 @@ import re
 import threading
 import unicodedata
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
+from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
@@ -27,9 +29,9 @@ from pydantic import BaseModel
 from .catalog import CatalogProduct, OfferCoverageSubmission
 from .json_files import read_json, write_json
 from .models import Receipt
-from .offers_kaufland import Offer
-from .product_resolution import resolve_receipt
+from .offers_kaufland import Offer, OfferPageError
 from .price_integrity import Verdict, judge
+from .product_resolution import resolve_receipt
 from .products import ProductState
 from .submissions import Outbox, product_ref
 
@@ -112,11 +114,14 @@ def card_detected(receipts: list[Receipt], retailer: str) -> bool:
     )
 
 
+def card_active(setting: CardSetting, detected: bool) -> bool:
+    """Whether to judge on card prices: the setting, unless it leaves it to
+    the receipts."""
+    return detected if setting == "detected" else setting == "yes"
+
+
 def has_loyalty_card(receipts: list[Receipt], retailer: str, offers: OfferStore) -> bool:
-    setting = offers.card_setting(retailer)
-    if setting == "detected":
-        return card_detected(receipts, retailer)
-    return setting == "yes"
+    return card_active(offers.card_setting(retailer), card_detected(receipts, retailer))
 
 
 def _current_key(key: str, state: ProductState) -> str:
@@ -157,12 +162,13 @@ _FILLER = {
 }
 
 
-def _words(text: str) -> list[str]:
+@lru_cache(maxsize=4096)
+def _words(text: str) -> tuple[str, ...]:
     """The words of a name that can tell products apart, in order: three
     letters or more, without umlauts or accents, and without filler."""
     text = text.lower().replace("ß", "ss")
     text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
-    return [w for w in re.findall(r"[a-z]{3,}", text) if w not in _FILLER]
+    return tuple(w for w in re.findall(r"[a-z]{3,}", text) if w not in _FILLER)
 
 
 @dataclass
@@ -176,9 +182,8 @@ class StorePurchases:
 
 def purchases_at_store(receipts: list[Receipt], state: ProductState, store_number: str) -> dict[str, StorePurchases]:
     bought: dict[str, StorePurchases] = {}
-    for r in sorted(receipts, key=lambda r: r.purchased_at):
-        if not r.receipt_id.startswith(f"kaufland-{store_number}-"):
-            continue
+    at_store = [r for r in receipts if r.receipt_id.startswith(f"kaufland-{store_number}-")]
+    for r in sorted(at_store, key=lambda r: r.purchased_at):
         for line in resolve_receipt(r, state):
             if line.has_product:
                 entry = bought.setdefault(line.product_key, StorePurchases())
@@ -347,9 +352,14 @@ class OffersView:
     bought: dict[str, StorePurchases]
 
 
-def view_offers(fetched: FetchedOffers, receipts: list[Receipt], state: ProductState, offers: OfferStore) -> OffersView:
+def _most_bought_first(to_confirm: list[tuple[Offer, list[str]]], bought: dict[str, StorePurchases]) -> None:
+    to_confirm.sort(key=lambda item: -max(len(bought[key].prices) for key in item[1]))
+
+
+def view_offers(
+    fetched: FetchedOffers, receipts: list[Receipt], state: ProductState, offers: OfferStore, *, card: bool,
+) -> OffersView:
     bought = purchases_at_store(receipts, state, fetched.store_number)
-    card = has_loyalty_card(receipts, RETAILER, offers)
     confirmations = offers.confirmations()
     view = OffersView(judged=[], to_confirm=[], bought=bought)
     for offer in fetched.offers:
@@ -362,6 +372,13 @@ def view_offers(fetched: FetchedOffers, receipts: list[Receipt], state: ProductS
         verdicts = offer_verdicts(offer, covered, bought, state, card=card)
         if verdicts:
             view.judged.append((offer, verdicts))
-    # The offers most likely to be the user's first: their candidates were bought most.
-    view.to_confirm.sort(key=lambda item: -max(len(bought[key].prices) for key in item[1]))
+    _most_bought_first(view.to_confirm, bought)
     return view
+
+
+def refresh_offers(store_number: str, fetch: Callable[[str], list[Offer]], offers: OfferStore) -> FetchedOffers:
+    """Fetches the store's offers and keeps them as the offers fetched last.
+    Raises OfferPageError, keeping the previous offers, when the fetch fails."""
+    fetched = FetchedOffers(store_number=store_number, fetched_at=datetime.now(), offers=fetch(store_number))
+    offers.save_latest(fetched)
+    return fetched

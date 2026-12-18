@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import time
-from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
@@ -11,7 +10,7 @@ import typer
 import uvicorn
 
 from . import export as export_mod
-from .offers import FetchedOffers, OfferStore
+from .offers import OfferStore, refresh_offers
 from .offers_kaufland import OfferPageError, fetch_offers, kaufland_store_number
 from .parse import is_supported, parse_file
 from .platform_client import PlatformClient, sync
@@ -220,14 +219,11 @@ def offers_fetch():
         typer.secho("No Kaufland receipts yet, so there is no store to fetch offers for.", fg=typer.colors.RED)
         raise typer.Exit(1)
     try:
-        offers = fetch_offers(store_number)
+        fetched = refresh_offers(store_number, fetch_offers, OfferStore(store.data_dir))
     except OfferPageError as exc:
         typer.secho(str(exc), fg=typer.colors.RED)
         raise typer.Exit(1) from exc
-    OfferStore(store.data_dir).save_latest(
-        FetchedOffers(store_number=store_number, fetched_at=datetime.now(), offers=offers)
-    )
-    typer.secho(f"Fetched {len(offers)} offers for store {store_number}.", fg=typer.colors.GREEN)
+    typer.secho(f"Fetched {len(fetched.offers)} offers for store {store_number}.", fg=typer.colors.GREEN)
 
 
 @app.command()

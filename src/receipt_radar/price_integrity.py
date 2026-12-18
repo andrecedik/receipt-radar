@@ -41,7 +41,7 @@ def judge(prior: list[Decimal], current_price: Decimal) -> Verdict | None:
         return None
     median_price = statistics.median(prior)
     if median_price == 0:
-        return None  # degenerate -- can't compute a meaningful delta
+        return None
     percent_delta = (current_price - median_price) / median_price * 100
     if percent_delta <= -5:
         label = "genuine"
