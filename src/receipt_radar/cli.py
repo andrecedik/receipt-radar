@@ -11,6 +11,7 @@ import uvicorn
 
 from . import export as export_mod
 from .parse import is_supported, parse_file
+from .product_migration import ensure_migrated
 from .server import create_app
 from .store import ReceiptStore
 from .watch import DEFAULT_WATCH_DIR, scan_once
@@ -159,6 +160,7 @@ def web_data(
     refresh always shows the latest data.
     """
     store = _store()
+    ensure_migrated(store.data_dir, store.all())
     data_dir = web_dir / "public" / "data"
     pdfs_dir = web_dir / "public" / "pdfs"
 

@@ -20,6 +20,7 @@ from .grocy import create_product_and_map_and_push, push_receipt, resolve_mappin
 from .grocy_client import GrocyClient
 from .grocy_store import GrocyProductDefaults, GrocyStore, push_readiness
 from .parse import is_supported, parse_file
+from .product_migration import ensure_migrated
 from .store import ReceiptStore
 
 
@@ -41,6 +42,7 @@ def create_app(
     grocy_store = grocy_store or GrocyStore(data_dir=store.data_dir)
     if grocy_client is None:
         grocy_client = GrocyClient.from_env()
+    ensure_migrated(store.data_dir, store.all())
 
     @app.get("/api/health")
     def health() -> dict[str, str]:

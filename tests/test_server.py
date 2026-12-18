@@ -387,3 +387,19 @@ def test_grocy_settings_put_persists_defaults(tmp_path):
 
     assert res.status_code == 200
     assert gs.get_defaults() == GrocyProductDefaults(location_id=1, quantity_unit_id=3)
+
+
+def test_starting_the_server_migrates_v1_mappings(tmp_path):
+    grocy_dir = tmp_path / "data" / "grocy"
+    grocy_dir.mkdir(parents=True)
+    (grocy_dir / "mappings.json").write_text(json.dumps({
+        "Milch": {"grocy_product_id": 1, "skipped": False, "resolved_at": "2026-09-01T10:00:00"},
+    }), encoding="utf-8")
+    store = ReceiptStore(data_dir=tmp_path / "data")
+    store.save(_receipt_with_one_item("r1", "Milch"))
+
+    create_app(store, web_dir=tmp_path / "web")
+
+    from receipt_radar.products import ProductStore
+    [product] = ProductStore(tmp_path / "data").all_products().values()
+    assert (product.name, product.grocy_product_id) == ("Milch", 1)
