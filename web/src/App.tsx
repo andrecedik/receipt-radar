@@ -10,6 +10,7 @@ const ReceiptDetailPage = lazy(() => import("@/pages/ReceiptDetailPage").then((m
 const ItemPage = lazy(() => import("@/pages/ItemPage").then((m) => ({ default: m.ItemPage })))
 const StatsPage = lazy(() => import("@/pages/StatsPage").then((m) => ({ default: m.StatsPage })))
 const UploadPage = lazy(() => import("@/pages/UploadPage").then((m) => ({ default: m.UploadPage })))
+const MappingPage = lazy(() => import("@/pages/MappingPage").then((m) => ({ default: m.MappingPage })))
 const GrocyPage = lazy(() => import("@/pages/GrocyPage").then((m) => ({ default: m.GrocyPage })))
 const GrocySettingsPage = lazy(() => import("@/pages/GrocySettingsPage").then((m) => ({ default: m.GrocySettingsPage })))
 
@@ -27,6 +28,7 @@ function App() {
             <Route path="receipts/:id" element={<ReceiptDetailPage />} />
             <Route path="items/:key" element={<ItemPage />} />
             <Route path="upload" element={<UploadPage />} />
+            <Route path="mapping" element={<MappingPage />} />
             <Route path="grocy" element={<GrocyPage />} />
             <Route path="grocy/settings" element={<GrocySettingsPage />} />
             <Route path="stats" element={<StatsPage />} />

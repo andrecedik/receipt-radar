@@ -1,17 +1,41 @@
+import { useEffect, useState } from "react"
 import { NavLink, Outlet } from "react-router-dom"
 import { CommandMenu } from "@/components/CommandMenu"
 import { ThemeToggle } from "@/components/ThemeToggle"
 import { fmtDateTimeObj } from "@/lib/format"
+import { fetchPendingMappings, MAPPINGS_CHANGED } from "@/lib/mapping"
 import { cn } from "@/lib/utils"
 
 const TABS = [
   { to: "/", label: "Receipts", end: true },
   { to: "/upload", label: "Upload", end: false },
+  { to: "/mapping", label: "Mapping", end: false },
   { to: "/grocy", label: "Grocy", end: false },
   { to: "/stats", label: "Statistics", end: false },
 ]
 
+/** How many mapping decisions are waiting, refreshed after each one. Null
+ * while unknown, or when no server answers (the static site). */
+function usePendingMappingCount(): number | null {
+  const [count, setCount] = useState<number | null>(null)
+  useEffect(() => {
+    let cancelled = false
+    const load = () =>
+      fetchPendingMappings()
+        .then((p) => !cancelled && setCount(p.count))
+        .catch(() => !cancelled && setCount(null))
+    void load()
+    window.addEventListener(MAPPINGS_CHANGED, load)
+    return () => {
+      cancelled = true
+      window.removeEventListener(MAPPINGS_CHANGED, load)
+    }
+  }, [])
+  return count
+}
+
 export function Layout() {
+  const pendingCount = usePendingMappingCount()
   return (
     <div className="min-h-screen bg-background text-foreground">
       <main className="mx-auto max-w-4xl px-6 py-8 pb-16">
@@ -29,6 +53,14 @@ export function Layout() {
               }
             >
               {tab.label}
+              {tab.to === "/mapping" && pendingCount !== null && pendingCount > 0 && (
+                <span
+                  aria-label={`${pendingCount} to decide`}
+                  className="ml-1.5 rounded-full bg-primary px-1.5 py-0.5 text-xs text-primary-foreground tabular-nums"
+                >
+                  {pendingCount}
+                </span>
+              )}
             </NavLink>
           ))}
           <span className="flex-1" />

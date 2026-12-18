@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import uuid
 from collections import defaultdict
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Literal
 
@@ -85,6 +85,13 @@ class _GrocyLinkChange(BaseModel):
     name: str | None = None
 
 
+def _cents(price: Decimal) -> str:
+    """A price as the API shows it. A weighed line's price per kg is total
+    over weight and runs to many digits; comparisons keep them, display
+    doesn't."""
+    return str(price.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+
 def _price_stats(receipts, state: ProductState) -> dict[str, tuple[Decimal, Decimal, int]]:
     """Product key -> (lowest price, highest price, purchase count), over
     every line resolved to that Product."""
@@ -100,8 +107,8 @@ def _product_summary(product: Product, stats, names=None) -> dict:
     low, high, count = stats.get(product.id, (None, None, 0))
     summary = {
         **product.model_dump(mode="json"),
-        "price_min": str(low) if low is not None else None,
-        "price_max": str(high) if high is not None else None,
+        "price_min": _cents(low) if low is not None else None,
+        "price_max": _cents(high) if high is not None else None,
         "purchases": count,
     }
     if names is not None:
@@ -245,7 +252,7 @@ def create_app(
                 if line.status == "ambiguous":
                     ambiguous.append({
                         "receipt_id": r.receipt_id, "index": line.index, "retailer": r.store.name,
-                        "name": line.name, "price": str(line.effective_unit_price),
+                        "name": line.name, "price": _cents(line.effective_unit_price),
                         "purchased_at": r.purchased_at.isoformat(),
                         "candidates": [
                             _product_summary(state.products[pid], stats)
@@ -257,7 +264,7 @@ def create_app(
                         "retailer": r.store.name, "name": line.name, "purchases": 0,
                     })
                     entry["purchases"] += 1
-                    entry["last_price"] = str(line.effective_unit_price)
+                    entry["last_price"] = _cents(line.effective_unit_price)
                 elif line.status == "decided" and grocy_client is not None and not pushed:
                     product = state.products.get(line.product_key)
                     if product is not None and not product.grocy_link_decided:
@@ -275,7 +282,7 @@ def create_app(
                     ),
                     "purchases": [
                         {"receipt_id": p.receipt_id, "index": p.index,
-                         "purchased_at": p.purchased_at.isoformat(), "price": str(p.price)}
+                         "purchased_at": p.purchased_at.isoformat(), "price": _cents(p.price)}
                         for p in f.purchases
                     ],
                 }

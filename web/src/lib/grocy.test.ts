@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { fetchPending, fetchGrocySettings, resolveMapping, retryReceiptPush, saveGrocyDefaults, searchGrocyProducts } from "@/lib/grocy"
+import { fetchPending, fetchGrocySettings, retryReceiptPush, saveGrocyDefaults, searchGrocyProducts } from "@/lib/grocy"
 
 beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn())
@@ -20,19 +20,6 @@ describe("grocy.ts fetch helpers", () => {
     ;(fetch as ReturnType<typeof vi.fn>).mockResolvedValue({ ok: true, json: async () => [] })
     await searchGrocyProducts("H-Milch 3,5%")
     expect(fetch).toHaveBeenCalledWith("/api/grocy/search?q=H-Milch%203%2C5%25")
-  })
-
-  it("resolveMapping POSTs the resolution", async () => {
-    ;(fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
-      ok: true,
-      json: async () => ({ pushed_receipt_ids: ["r1"] }),
-    })
-    const result = await resolveMapping({ raw_name: "Milch", grocy_product_id: 1 })
-    expect(fetch).toHaveBeenCalledWith(
-      "/api/grocy/mappings",
-      expect.objectContaining({ method: "POST" }),
-    )
-    expect(result.pushed_receipt_ids).toEqual(["r1"])
   })
 
   it("retryReceiptPush POSTs to the receipt's retry endpoint", async () => {

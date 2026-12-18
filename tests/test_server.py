@@ -227,6 +227,21 @@ def _products(tmp_path) -> ProductStore:
     return ProductStore(tmp_path / "data")
 
 
+def test_mapping_api_shows_weighed_prices_in_cents(tmp_path, monkeypatch):
+    # 0.582 kg for 0.75 EUR is 1.2886... EUR/kg -- shown as 1.29
+    client, store, _gs = _grocy_client_app(tmp_path, monkeypatch=monkeypatch)
+    bananas = LineItem(name="Bananen", quantity=Decimal("0.582"), unit_price=Decimal("1.29"),
+                       total_price=Decimal("0.75"), tax_class="A")
+    store.save(_receipt("r1", [bananas]))
+
+    assert client.get("/api/mappings/pending").json()["undecided"][0]["last_price"] == "1.29"
+    client.post("/api/mappings", json={
+        "retailer": "Kaufland", "name": "Bananen", "product": {"new_product": {"name": "Bananen"}},
+    })
+    [product] = client.get("/api/products").json()
+    assert (product["price_min"], product["price_max"]) == ("1.29", "1.29")
+
+
 def test_mapping_works_without_grocy_and_grocy_links_need_it(tmp_path, monkeypatch):
     client, store, _gs = _grocy_client_app(tmp_path, monkeypatch=monkeypatch)
     store.save(_receipt_with_one_item("r1", "Milch"))

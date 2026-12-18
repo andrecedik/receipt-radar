@@ -61,11 +61,6 @@ export interface GrocyProduct {
   name: string
 }
 
-export interface GrocyPendingItem {
-  index: number
-  name: string
-}
-
 export interface GrocyFailedItem {
   index: number
   name: string
@@ -78,7 +73,6 @@ export interface GrocyPendingReceipt {
   store_name: string
   total: string
   currency: string
-  unresolved: GrocyPendingItem[]
   failed: GrocyFailedItem[]
 }
 

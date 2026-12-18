@@ -1,8 +1,10 @@
 import type { GrocyPendingReceipt, GrocyProduct, GrocyProductDefaults, GrocySettings } from "@/lib/types"
 
+/** Receipts with failed Grocy pushes. Undecided names live on the Mapping
+ * page now. */
 export async function fetchPending(): Promise<GrocyPendingReceipt[]> {
   const res = await fetch("/api/grocy/pending")
-  if (!res.ok) throw new Error("Could not load pending Grocy items.")
+  if (!res.ok) throw new Error("Could not load failed Grocy pushes.")
   return res.json()
 }
 
@@ -10,22 +12,6 @@ export async function searchGrocyProducts(query: string): Promise<GrocyProduct[]
   const res = await fetch(`/api/grocy/search?q=${encodeURIComponent(query)}`)
   if (!res.ok) throw new Error("Could not search Grocy products.")
   return res.json()
-}
-
-export async function resolveMapping(params: {
-  raw_name: string
-  grocy_product_id?: number
-  new_product_name?: string
-  skipped?: boolean
-}): Promise<{ pushed_receipt_ids: string[] }> {
-  const res = await fetch("/api/grocy/mappings", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(params),
-  })
-  const data = await res.json().catch(() => null)
-  if (!res.ok) throw new Error(data?.detail ?? "Could not resolve the mapping.")
-  return data
 }
 
 export async function retryReceiptPush(receiptId: string): Promise<{ all_pushed: boolean }> {
