@@ -9,7 +9,7 @@ Comparing a Product's current effective price (after any attached discount) agai
 _Avoid_: Price trends, bargain detection, shrinkflation detection
 
 **Item Price History**:
-The per-item view (reached via the global ⌘K quick-jump search) showing every price the user has paid for a given item name across every parsed receipt, as a sparkline and a date-ordered table. Read-only surfacing of data the user already has — distinct from **Price Integrity Check**, which computes a verdict (genuine sale or not) rather than just listing past prices.
+The per-Product view (reached via the global ⌘K quick-jump search, which finds a Product under any receipt name it was printed as) showing every price the user has paid for one Product across every parsed receipt and every receipt name it appeared under, as a sparkline and a date-ordered table. Lines that are not yet known to be one Product (a price that fits none or several of a name's Products) and Non-Product Lines stay out of every history. Read-only surfacing of data the user already has — distinct from **Price Integrity Check**, which computes a verdict (genuine sale or not) rather than just listing past prices.
 _Avoid_: Search (the mechanism, not the payoff), price tracking
 
 **Total Spend Aggregation**:
@@ -106,7 +106,7 @@ A receipt line that is not something bought: a discount ("K Card Rabatt", "Menge
 _Avoid_: Skip, skipped item (a skip used to mean both this and a Product kept out of Grocy, which is now a Product without a Grocy link)
 
 **Price Band**:
-The usual price range of one Product under one receipt name at one retailer, kept in the Product Catalog and built from the prices in Mapping Submissions. Exists to tell apart the Products a single receipt name can stand for; not a price history and not tied to any store or date.
+The usual price range of one Product under one receipt name at one retailer, kept in the Product Catalog and built from the prices in Mapping Submissions. Until the catalog supplies one, the bands of a name come from the user's own split of that name: where the user divided its past prices, one Product ends and the next begins. Exists to tell apart the Products a single receipt name can stand for; not a price history and not tied to any store or date.
 _Avoid_: Price range (too generic), reference price
 
 **Loyalty Card**:

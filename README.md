@@ -59,10 +59,30 @@ env vars, and building locally instead of pulling.
 
 ### Item Price History
 
-Every item you've ever bought gets its own page: a sparkline of price over
-time and a table of every observation (date, store, price). Reached via the
-global <kbd>⌘K</kbd> quick-jump, which searches receipts, items, and pages
-at once.
+Every product you've ever bought gets its own page: a sparkline of price
+over time and a table of every purchase (date, store, price). A product
+is tracked across every name its receipts printed it under, and one
+receipt name that covers two products (a 100 g bar and a 300 g bar,
+say) gets two pages once you split it on the **Mapping** tab. Reached
+via the global <kbd>⌘K</kbd> quick-jump, which searches receipts,
+products, and pages at once.
+
+### Product Mapping
+
+The **Mapping** tab collects what the app can't decide alone, no Grocy
+needed:
+
+- **New names**: map a receipt name to a product you already have, a new
+  product (with its pack size), or mark it as not a product (Pfand,
+  bags, discounts). Every future receipt with that name follows the
+  decision. Several names, even at different stores, can map to the
+  same product.
+- **One name, several products?** A name paid at very different prices
+  (at least three purchases, the highest at least twice the lowest) is
+  flagged. Divide its past prices where one product ends and the next
+  begins, or keep it as one product.
+- **Which product was this?** After a split, a purchase whose price fits
+  none of the name's products is asked about once.
 
 ### Price Integrity Check
 
@@ -81,14 +101,20 @@ don't assume a single retailer.
 
 ### Grocy Stock Push
 
-Set `GROCY_URL` and `GROCY_API_KEY`, then push a receipt straight into your
-Grocy stock from the **Grocy** tab. The first time a line item shows up, you
-resolve it once: match it to an existing Grocy product, create a new one,
-or mark it as permanently skipped (for things that never belong in stock,
-like loyalty discounts or Pfand/Leergut deposit returns). Every future
-receipt with that exact item name resolves itself automatically after that.
-A receipt pushes to Grocy only once every one of its line items has been
-resolved.
+Set `GROCY_URL` and `GROCY_API_KEY`, and receipts push into your Grocy
+stock through their products. Each product is linked to a Grocy
+product, created in Grocy, or marked as not in Grocy; several products
+can share one Grocy product. With Grocy connected, the **Mapping** tab
+asks for that link together with each new product, and a receipt waits
+until every product on it is linked or marked as not in Grocy. Lines
+that are not products are never pushed. Failed pushes can be retried
+from the **Grocy** tab.
+
+Upgrading from a version with Grocy mappings: on first start the app
+turns every mapped receipt name into a product with the same Grocy
+link, and every skipped name into a not-a-product decision (Pfand,
+discounts) or a product that is not in Grocy. The old mappings file is
+kept as `mappings.v1.json`.
 
 ## What it can't do yet
 
@@ -160,7 +186,7 @@ you, that's the bet this whole project is built on.
 
 ```yaml
 volumes:
-  - ./data:/data   # receipts + uploaded PDFs — persists on the host
+  - ./data:/data   # receipts, uploaded PDFs, products — persists on the host
 ```
 
 This mount is required. Without it, the container still runs, but everything
