@@ -158,7 +158,7 @@ A Product is referenced in one of two ways:
 
 `id` is a random UUID the client creates for each submission, so the platform can acknowledge submissions one by one.
 
-A submission never carries a date, a store, a receipt id, a quantity or anything about the user. The client also waits a random 1 to 14 days before sending each one, so the names from one receipt don't arrive together.
+A submission never carries a date, a store, a receipt id, a quantity or anything about the user. The client also waits a random 1 to 14 days before sending each one, so the names from one receipt don't arrive together. A submission whose decision the user changes or withdraws before then is dropped, not sent.
 
 ## HTTP
 

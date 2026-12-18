@@ -24,7 +24,7 @@ from .catalog import FORMAT_VERSION, CatalogStore, Submission, retailer_slug
 from .models import Receipt
 from .json_files import read_json, write_json
 from .products import ProductStore
-from .submissions import Outbox, queue_decisions
+from .submissions import Outbox, queue_decisions, withdraw_superseded
 
 log = logging.getLogger(__name__)
 
@@ -151,6 +151,7 @@ def sync(data_dir: Path, receipts: list[Receipt], client: PlatformClient | None,
         _queue_stored_decisions_once(data_dir, receipts)
 
     outbox = Outbox(data_dir)
+    withdraw_superseded(outbox, receipts, ProductStore(data_dir).snapshot())
     due = outbox.due(now or datetime.now())
     if client.send_submissions and due:
         try:

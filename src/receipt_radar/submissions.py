@@ -156,3 +156,23 @@ def queue_decisions(
 ) -> None:
     for key, price in latest_decided_prices(receipts, state, names).items():
         queue_decision(outbox, key, price, state)
+
+
+def _proposal_key(retailer: str, name: str, ref: ProductRef | None) -> tuple:
+    return (retailer, name, ref and (ref.catalog_id, ref.local_id))
+
+
+def withdraw_superseded(outbox: Outbox, receipts: list[Receipt], state: ProductState) -> None:
+    """Drops queued Mapping Submissions the user has since changed or
+    withdrawn, so the platform only ever sees current decisions."""
+    current = {
+        _proposal_key(retailer, name, product_ref(product_id, state) if product_id else None)
+        for retailer, name, product_id in latest_decided_prices(receipts, state)
+        if product_id is None or state.product(product_id)
+    }
+    stale = {
+        s.id for s in (e.submission for e in outbox.entries())
+        if isinstance(s, MappingSubmission) and _proposal_key(s.retailer, s.name, s.product) not in current
+    }
+    if stale:
+        outbox.remove(stale)

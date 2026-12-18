@@ -15,7 +15,7 @@ import httpx
 from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
-from receipt_radar.catalog import CatalogStore, ProductRef
+from receipt_radar.catalog import CatalogStore
 from receipt_radar.models import LineItem, Receipt, Store
 from receipt_radar.cli import app as cli_app
 from receipt_radar.platform_client import PlatformClient, sync
@@ -42,6 +42,18 @@ def _receipt(retailer, rid, name="Milka Haselnuss") -> Receipt:
                     total_price=Decimal("0.79"), tax_class="A")
     return Receipt(receipt_id=rid, purchased_at=T0, store=Store(name=retailer, street="Hauptstr. 1"),
                    line_items=[item], total=Decimal("0.79"))
+
+
+def _decided_non_products(data_dir, *names, price="0.20") -> Receipt:
+    """Records the user's decision that each name is a Non-Product Line and
+    returns a receipt with those names, so queued submissions stay current."""
+    products = ProductStore(data_dir)
+    for name in names:
+        products.decide_mapping("Kaufland", name, decided_by="user", non_product=True)
+    items = [LineItem(name=n, quantity=Decimal(1), unit_price=Decimal(price), total_price=Decimal(price), tax_class="A")
+             for n in names]
+    return Receipt(receipt_id="r1", purchased_at=T0, store=Store(name="Kaufland", street="Hauptstr. 1"),
+                   line_items=items, total=sum((i.total_price for i in items), Decimal(0)))
 
 
 def _catalog(retailer="Kaufland", version="2027-01-04.1") -> dict:
@@ -113,28 +125,30 @@ def test_an_unchanged_catalog_is_not_downloaded_again(tmp_path):
 
 def test_a_submission_carries_retailer_name_product_and_price_and_nothing_else(tmp_path):
     platform = Platform()
-    outbox = Outbox(tmp_path)
-    outbox.queue_mapping(
-        "Kaufland", "Milka Haselnuss", Decimal("0.79"),
-        product=ProductRef(local_id="local-1", name="Milka Haselnuss 100 g"), now=T0,
-    )
+    products = ProductStore(tmp_path)
+    mine = products.create_product("Milka Haselnuss 100 g", origin="user")
+    products.decide_mapping("Kaufland", "Milka Haselnuss", decided_by="user", product_ids=[mine.id])
+    receipt = _receipt("Kaufland", "kaufland-7930-r1")
+    client = _client(platform)
 
-    sync(tmp_path, [_receipt("Kaufland", "kaufland-7930-r1")], _client(platform), now=T0 + timedelta(days=15))
+    sync(tmp_path, [receipt], client, now=T0)
+    sync(tmp_path, [receipt], client, now=T0 + timedelta(days=15))
 
     [sent] = platform.received
     assert set(sent) <= {"id", "kind", "retailer", "name", "product", "non_product", "price"}
     assert (sent["retailer"], sent["name"], sent["price"]) == ("Kaufland", "Milka Haselnuss", "0.79")
-    assert sent["product"]["local_id"] == "local-1"
-    body = platform.requests[-1].content.decode()
-    for leaked in ("7930", "Hauptstr", "2027", "kaufland-7930-r1"):
-        assert leaked not in body
+    assert sent["product"] == {"local_id": mine.id, "name": "Milka Haselnuss 100 g"}
+    without_id = json.dumps({k: v for k, v in sent.items() if k != "id"})
+    for leaked in (receipt.receipt_id, receipt.store.street, receipt.purchased_at.date().isoformat()):
+        assert leaked not in without_id
 
 
 def test_nothing_is_sent_until_the_owner_opts_in(tmp_path):
     platform = Platform()
-    Outbox(tmp_path).queue_mapping("Kaufland", "Milka Haselnuss", Decimal("0.79"), non_product=True, now=T0)
+    receipt = _decided_non_products(tmp_path, "Tragetasche")
+    Outbox(tmp_path).queue_mapping("Kaufland", "Tragetasche", Decimal("0.20"), non_product=True, now=T0)
 
-    sync(tmp_path, [_receipt("Kaufland", "r1")], _client(platform, send_submissions=False), now=T0 + timedelta(days=15))
+    sync(tmp_path, [receipt], _client(platform, send_submissions=False), now=T0 + timedelta(days=15))
 
     assert "/v1/submissions" not in platform.paths()
     assert len(Outbox(tmp_path).entries()) == 1
@@ -143,9 +157,10 @@ def test_nothing_is_sent_until_the_owner_opts_in(tmp_path):
 def test_a_failed_send_keeps_every_entry(tmp_path):
     platform = Platform()
     platform.status["/v1/submissions"] = 503
+    receipt = _decided_non_products(tmp_path, "Tragetasche")
     Outbox(tmp_path).queue_mapping("Kaufland", "Tragetasche", Decimal("0.20"), non_product=True, now=T0)
 
-    report = sync(tmp_path, [_receipt("Kaufland", "r1")], _client(platform), now=T0 + timedelta(days=15))
+    report = sync(tmp_path, [receipt], _client(platform), now=T0 + timedelta(days=15))
 
     assert len(Outbox(tmp_path).entries()) == 1
     assert report.sent == 0
@@ -155,12 +170,14 @@ def test_a_failed_send_keeps_every_entry(tmp_path):
 def test_a_partly_acknowledged_send_removes_only_the_acknowledged_entries(tmp_path):
     platform = Platform()
     outbox = Outbox(tmp_path)
-    for name in ("Tragetasche", "Pfandartikel", "Leergut Mopro"):
+    names = ("Tragetasche", "Pfandartikel", "Leergut Mopro")
+    receipt = _decided_non_products(tmp_path, *names)
+    for name in names:
         outbox.queue_mapping("Kaufland", name, Decimal("0.20"), non_product=True, now=T0)
     first, *rest = outbox.entries()
     platform.accept_only = {first.submission.id}
 
-    report = sync(tmp_path, [_receipt("Kaufland", "r1")], _client(platform), now=T0 + timedelta(days=15))
+    report = sync(tmp_path, [receipt], _client(platform), now=T0 + timedelta(days=15))
 
     assert report.sent == 1
     assert [e.submission.id for e in Outbox(tmp_path).entries()] == [e.submission.id for e in rest]
@@ -170,12 +187,14 @@ def test_entries_queued_together_go_out_on_their_own_random_days(tmp_path):
     random.seed(20270104)
     platform = Platform()
     outbox = Outbox(tmp_path)
-    for name in ("Tragetasche", "Pfandartikel", "Leergut Mopro", "Toffifee", "Milka Haselnuss"):
+    names = ("Tragetasche", "Pfandartikel", "Leergut Mopro", "Toffifee", "Milka Haselnuss")
+    receipt = _decided_non_products(tmp_path, *names, price="1.00")
+    for name in names:
         outbox.queue_mapping("Kaufland", name, Decimal("1.00"), non_product=True, now=T0)
     client = _client(platform)
 
     sent_per_day = [
-        sync(tmp_path, [_receipt("Kaufland", "r1")], client, now=T0 + timedelta(days=day)).sent
+        sync(tmp_path, [receipt], client, now=T0 + timedelta(days=day)).sent
         for day in range(16)
     ]
 
@@ -307,9 +326,10 @@ def test_a_malformed_key_reply_is_reported_and_the_next_sync_tries_again(tmp_pat
 def test_a_malformed_send_reply_keeps_the_submissions_and_the_downloaded_catalog(tmp_path):
     platform = Platform({"kaufland": _catalog()})
     platform.status["/v1/submissions"] = 200
-    Outbox(tmp_path).queue_mapping("Kaufland", "Bio Bananen", Decimal("1.29"), non_product=True, now=T0)
+    receipt = _decided_non_products(tmp_path, "Tragetasche")
+    Outbox(tmp_path).queue_mapping("Kaufland", "Tragetasche", Decimal("0.20"), non_product=True, now=T0)
 
-    report = sync(tmp_path, [_receipt("Kaufland", "r1")], _client(platform), now=T0 + timedelta(days=15))
+    report = sync(tmp_path, [receipt], _client(platform), now=T0 + timedelta(days=15))
 
     assert report.updated == ["Kaufland"]
     assert report.errors and report.sent == 0

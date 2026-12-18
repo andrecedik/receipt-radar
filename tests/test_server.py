@@ -815,6 +815,37 @@ def test_a_conflict_still_shows_when_the_catalog_dropped_the_product_the_user_ch
     }).status_code == 200
 
 
+def test_a_changed_decision_sends_only_the_new_one(tmp_path, monkeypatch):
+    platform = Platform()
+    client, store, platform_client = _platform_app(tmp_path, monkeypatch, platform, with_catalog=False)
+    store.save(_receipt("r1", [_item("Bio Bananen", "1.29")]))
+    client.post("/api/mappings", json={
+        "retailer": "Kaufland", "name": "Bio Bananen", "product": {"new_product": {"name": "Bio Bananen 1 kg"}},
+    })
+    client.post("/api/mappings", json={"retailer": "Kaufland", "name": "Bio Bananen", "non_product": True})
+
+    sync(tmp_path / "data", store.all(), platform_client, now=datetime.now() + timedelta(days=15))
+
+    [sent] = platform.received
+    assert (sent["name"], sent["non_product"]) == ("Bio Bananen", True)
+    assert _queued(tmp_path) == []
+
+
+def test_taking_the_catalogs_mapping_withdraws_the_queued_submission(tmp_path, monkeypatch):
+    platform = Platform({"kaufland": _catalog_doc()})
+    client, store, platform_client = _platform_app(tmp_path, monkeypatch, platform)
+    _decide_toffifee_my_way(client, store)
+    assert len(_queued(tmp_path)) == 1
+
+    client.post("/api/mappings/conflicts", json={
+        "retailer": "Kaufland", "name": "Toffifee", "version": 1, "keep": "catalog",
+    })
+    sync(tmp_path / "data", store.all(), platform_client, now=datetime.now() + timedelta(days=15))
+
+    assert platform.received == []
+    assert _queued(tmp_path) == []
+
+
 def test_a_decision_travels_to_the_platform_and_comes_back_as_an_alias(tmp_path, monkeypatch):
     platform = Platform()
     client, store, platform_client = _platform_app(tmp_path, monkeypatch, platform, with_catalog=False)
