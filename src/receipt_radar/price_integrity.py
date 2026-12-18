@@ -62,7 +62,7 @@ def attach_item_discounts(line_items: list[LineItem]) -> list[tuple[int, LineIte
     return pairs
 
 
-def _effective_unit_price(item: LineItem, discount_total: Decimal) -> Decimal:
+def effective_unit_price(item: LineItem, discount_total: Decimal) -> Decimal:
     """Effective price per unit (or per kg for weight-priced lines) once
     the attached discount is accounted for. ``total_price`` is already the
     real cost and ``quantity`` is already a count or a weight-in-kg
@@ -90,7 +90,7 @@ def compute_verdicts(receipts: list[Receipt]) -> dict[str, dict[int, Verdict]]:
         pairs = attach_item_discounts(r.line_items)
         per_receipt_pairs[r.receipt_id] = pairs
         for _index, item, discount_total in pairs:
-            price = _effective_unit_price(item, discount_total)
+            price = effective_unit_price(item, discount_total)
             key = (item.name, store_key)
             observations.setdefault(key, []).append((r.purchased_at, price))
 
@@ -107,7 +107,7 @@ def compute_verdicts(receipts: list[Receipt]) -> dict[str, dict[int, Verdict]]:
             median_price = statistics.median(prior)
             if median_price == 0:
                 continue  # degenerate -- can't compute a meaningful delta
-            current_price = _effective_unit_price(item, discount_total)
+            current_price = effective_unit_price(item, discount_total)
             percent_delta = (current_price - median_price) / median_price * 100
             if percent_delta <= -5:
                 label = "genuine"
