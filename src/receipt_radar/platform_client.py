@@ -28,6 +28,16 @@ from .submissions import Outbox, queue_decisions
 
 log = logging.getLogger(__name__)
 
+
+def _field(resp: httpx.Response, name: str):
+    """A field of a JSON reply; ValueError when the reply isn't the
+    documented shape."""
+    try:
+        return resp.json()[name]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise ValueError(f"Unexpected reply from {resp.url.path}: no {name!r}.") from exc
+
+
 class PlatformClient:
     def __init__(
         self, base_url: str, *, send_submissions: bool = False, transport: httpx.BaseTransport | None = None,
@@ -45,7 +55,7 @@ class PlatformClient:
     def request_installation_key(self) -> str:
         resp = self._client.post("installations")
         resp.raise_for_status()
-        return resp.json()["installation_key"]
+        return _field(resp, "installation_key")
 
     def fetch_catalog(self, key: str, retailer: str, known_version: str | None) -> dict | None:
         """The retailer's catalog, or None when it hasn't changed since
@@ -67,7 +77,10 @@ class PlatformClient:
         }
         resp = self._client.post("submissions", json=body, headers={"Authorization": f"Bearer {key}"})
         resp.raise_for_status()
-        return set(resp.json()["accepted"])
+        accepted = _field(resp, "accepted")
+        if not isinstance(accepted, list):
+            raise ValueError(f"Unexpected reply from {resp.url.path}: 'accepted' is not a list.")
+        return set(accepted)
 
 
 @dataclass
@@ -118,7 +131,7 @@ def sync(data_dir: Path, receipts: list[Receipt], client: PlatformClient | None,
     report = SyncReport(status="done")
     try:
         key = _installation_key(data_dir, client)
-    except httpx.HTTPError as exc:
+    except (httpx.HTTPError, ValueError) as exc:
         _error(report, f"Could not obtain an Installation Key: {exc}")
         return report
 
@@ -142,7 +155,7 @@ def sync(data_dir: Path, receipts: list[Receipt], client: PlatformClient | None,
     if client.send_submissions and due:
         try:
             accepted = client.send(key, due)
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, ValueError) as exc:
             _error(report, f"Could not send {len(due)} submission(s): {exc}")
         else:
             outbox.remove(accepted)

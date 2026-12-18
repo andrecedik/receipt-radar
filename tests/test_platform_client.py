@@ -287,3 +287,30 @@ def test_a_decision_on_a_product_that_left_the_catalog_is_not_queued(tmp_path):
     queue_decision(Outbox(tmp_path), ("Kaufland", "Toffifee", "p-gone-from-the-catalog"), Decimal("1.99"), state)
 
     assert Outbox(tmp_path).entries() == []
+
+
+def test_a_malformed_key_reply_is_reported_and_the_next_sync_tries_again(tmp_path):
+    platform = Platform({"kaufland": _catalog()})
+    platform.status["/v1/installations"] = 200  # an empty body, not the documented JSON
+    client = _client(platform)
+
+    report = sync(tmp_path, [_receipt("Kaufland", "r1")], client, now=T0)
+
+    assert report.errors and report.updated == []
+    assert not (tmp_path / "platform" / "installation.json").exists()
+    assert not any(p.startswith("/v1/catalogs/") for p in platform.paths())
+
+    del platform.status["/v1/installations"]
+    assert sync(tmp_path, [_receipt("Kaufland", "r1")], client, now=T0).updated == ["Kaufland"]
+
+
+def test_a_malformed_send_reply_keeps_the_submissions_and_the_downloaded_catalog(tmp_path):
+    platform = Platform({"kaufland": _catalog()})
+    platform.status["/v1/submissions"] = 200
+    Outbox(tmp_path).queue_mapping("Kaufland", "Bio Bananen", Decimal("1.29"), non_product=True, now=T0)
+
+    report = sync(tmp_path, [_receipt("Kaufland", "r1")], _client(platform), now=T0 + timedelta(days=15))
+
+    assert report.updated == ["Kaufland"]
+    assert report.errors and report.sent == 0
+    assert len(Outbox(tmp_path).entries()) == 1
