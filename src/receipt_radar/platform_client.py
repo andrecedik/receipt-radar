@@ -16,7 +16,7 @@ import os
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Literal
+from typing import Callable, Literal, TypeVar
 
 import httpx
 
@@ -27,6 +27,8 @@ from .products import ProductStore
 from .submissions import Outbox, queue_decisions, withdraw_superseded
 
 log = logging.getLogger(__name__)
+
+T = TypeVar("T")
 
 
 def _field(resp: httpx.Response, name: str):
@@ -95,14 +97,38 @@ def _installation_path(data_dir: Path) -> Path:
     return data_dir / "platform" / "installation.json"
 
 
-def _installation_key(data_dir: Path, client: PlatformClient) -> str:
+def _installation_key(data_dir: Path, client: PlatformClient, *, renew: bool = False) -> str:
+    """The stored Installation Key, or a new one when there is none or the
+    platform no longer knows the stored one. Other stored state is kept."""
     path = _installation_path(data_dir)
     stored = read_json(path, {})
-    if "installation_key" not in stored:
+    if renew or "installation_key" not in stored:
         path.parent.mkdir(parents=True, exist_ok=True)
-        stored = {"installation_key": client.request_installation_key()}
+        stored = {**stored, "installation_key": client.request_installation_key()}
         write_json(path, stored)
     return stored["installation_key"]
+
+
+class _Key:
+    """The key one sync uses. A 401 (key unknown) gets a new key and one
+    retry, at most once per sync; a 403 (key blocked) is an error as is."""
+
+    def __init__(self, data_dir: Path, client: PlatformClient) -> None:
+        self._data_dir = data_dir
+        self._client = client
+        self._renewed = False
+        self.value = _installation_key(data_dir, client)
+
+    def call(self, request: Callable[[str], T]) -> T:
+        try:
+            return request(self.value)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code != 401 or self._renewed:
+                raise
+        self._renewed = True
+        log.info("The platform no longer knows this installation's key; getting a new one.")
+        self.value = _installation_key(self._data_dir, self._client, renew=True)
+        return request(self.value)
 
 
 def _queue_stored_decisions_once(data_dir: Path, receipts: list[Receipt]) -> None:
@@ -130,7 +156,7 @@ def sync(data_dir: Path, receipts: list[Receipt], client: PlatformClient | None,
         return SyncReport(status="off")
     report = SyncReport(status="done")
     try:
-        key = _installation_key(data_dir, client)
+        key = _Key(data_dir, client)
     except (httpx.HTTPError, ValueError) as exc:
         _error(report, f"Could not obtain an Installation Key: {exc}")
         return report
@@ -140,7 +166,7 @@ def sync(data_dir: Path, receipts: list[Receipt], client: PlatformClient | None,
     for retailer in sorted({r.store.name for r in receipts}):
         known = current.get(retailer)
         try:
-            doc = client.fetch_catalog(key, retailer, known.catalog_version if known else None)
+            doc = key.call(lambda k: client.fetch_catalog(k, retailer, known.catalog_version if known else None))
             if doc is not None:
                 catalogs.save(doc)
                 report.updated.append(retailer)
@@ -155,7 +181,7 @@ def sync(data_dir: Path, receipts: list[Receipt], client: PlatformClient | None,
     due = outbox.due(now or datetime.now())
     if client.send_submissions and due:
         try:
-            accepted = client.send(key, due)
+            accepted = key.call(lambda k: client.send(k, due))
         except (httpx.HTTPError, ValueError) as exc:
             _error(report, f"Could not send {len(due)} submission(s): {exc}")
         else:

@@ -172,7 +172,7 @@ The client is configured with the platform's base URL. All paths below are relat
 { "installation_key": "ik_4f8a2c9e1b7d3f6a0c5e8b2d9f1a4c7e" }
 ```
 
-The client asks once and keeps the key.
+The client asks once and keeps the key. It asks again only when the platform no longer knows the key (see Errors).
 
 ### Download a catalog
 
@@ -196,6 +196,7 @@ The client downloads the catalog of each retailer it has receipts from, and noth
 
 ### Errors
 
-- `401` when the Installation Key is unknown.
+- `401` when the Installation Key is unknown. The client gets a new key, repeats the request once with it, and keeps the new key. It does this at most once per sync, so a platform that rejects every key can't keep it asking.
+- `403` when the platform has blocked the Installation Key. The client does not get a new key; the request counts as failed.
 - `429` when the client asked too often. The client keeps what it has and tries again at its next sync.
 - Any other error: the client keeps what it has and tries again at its next sync.

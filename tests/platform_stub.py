@@ -15,6 +15,9 @@ class Platform:
         self.status: dict[str, int] = {}  # path -> forced status code
         self.accept_only: set[str] | None = None
         self.received: list[dict] = []
+        self.unknown_keys: set[str] = set()  # answered with 401
+        self.blocked_keys: set[str] = set()  # answered with 403
+        self.forget_every_key = False
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -23,8 +26,11 @@ class Platform:
             return httpx.Response(self.status[path])
         if path == "/v1/installations" and request.method == "POST":
             return httpx.Response(200, json={"installation_key": f"ik_{len(self.requests)}"})
-        if request.headers.get("Authorization", "").split(" ")[-1] == "":
+        key = request.headers.get("Authorization", "").split(" ")[-1]
+        if key == "" or key in self.unknown_keys or self.forget_every_key:
             return httpx.Response(401)
+        if key in self.blocked_keys:
+            return httpx.Response(403)
         if path.startswith("/v1/catalogs/"):
             doc = self.catalogs.get(path.rsplit("/", 1)[1])
             if doc is None:

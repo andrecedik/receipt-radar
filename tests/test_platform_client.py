@@ -359,3 +359,66 @@ def test_the_same_proposal_is_queued_once_whatever_the_price(tmp_path):
 
     outbox.queue_mapping("Kaufland", "Toffifee", Decimal("1.99"), non_product=True, now=T0)
     assert len(outbox.entries()) == 2
+
+
+def _stored_installation(data_dir) -> dict:
+    return json.loads((data_dir / "platform" / "installation.json").read_text())
+
+
+def test_an_unknown_key_is_replaced_and_the_sync_carries_on(tmp_path):
+    platform = Platform({"kaufland": _catalog()})
+    client = _client(platform)
+    sync(tmp_path, [_receipt("Kaufland", "r0", name="Nichts")], client, now=T0)
+    old = _stored_installation(tmp_path)
+    platform.unknown_keys.add(old["installation_key"])
+    platform.catalogs["kaufland"] = _catalog(version="2027-01-11.1")
+
+    report = sync(tmp_path, [_receipt("Kaufland", "r1")], client, now=T0)
+
+    assert report.errors == [] and report.updated == ["Kaufland"]
+    stored = _stored_installation(tmp_path)
+    assert stored["installation_key"] != old["installation_key"]
+    assert stored["decisions_checked"] is True
+    assert platform.paths().count("/v1/installations") == 2
+
+
+def test_submissions_rejected_for_an_unknown_key_go_out_under_the_new_one(tmp_path):
+    platform = Platform()
+    client = _client(platform)
+    receipt = _decided_non_products(tmp_path, "Tragetasche")
+    sync(tmp_path, [receipt], _client(platform, send_submissions=False), now=T0)
+    assert len(Outbox(tmp_path).entries()) == 1
+    platform.unknown_keys.add(_stored_installation(tmp_path)["installation_key"])
+
+    report = sync(tmp_path, [receipt], client, now=T0 + timedelta(days=15))
+
+    assert report.sent == 1 and report.errors == []
+    assert Outbox(tmp_path).entries() == []
+
+
+def test_a_blocked_key_is_not_replaced(tmp_path):
+    platform = Platform({"kaufland": _catalog()})
+    client = _client(platform)
+    sync(tmp_path, [_receipt("Kaufland", "r0", name="Nichts")], client, now=T0)
+    key = _stored_installation(tmp_path)["installation_key"]
+    platform.blocked_keys.add(key)
+    platform.catalogs["kaufland"] = _catalog(version="2027-01-11.1")
+
+    report = sync(tmp_path, [_receipt("Kaufland", "r1")], client, now=T0)
+
+    assert report.errors and "403" in report.errors[0]
+    assert _stored_installation(tmp_path)["installation_key"] == key
+    assert platform.paths().count("/v1/installations") == 1
+
+
+def test_a_platform_that_rejects_every_key_gets_one_new_key_per_sync(tmp_path):
+    platform = Platform({"kaufland": _catalog(), "rewe": _catalog("REWE", "r-1")})
+    client = _client(platform)
+    sync(tmp_path, [_receipt("Kaufland", "r0", name="Nichts")], client, now=T0)
+    platform.forget_every_key = True
+    receipts = [_receipt("Kaufland", "r1"), _receipt("REWE", "r2")]
+
+    report = sync(tmp_path, receipts, client, now=T0)
+
+    assert len(report.errors) == 2
+    assert platform.paths().count("/v1/installations") == 2
