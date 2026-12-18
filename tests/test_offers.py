@@ -147,6 +147,21 @@ def test_a_confirmed_undecided_name_follows_its_later_decision(tmp_path):
     assert covered_products(merci, products.snapshot(), OfferStore(tmp_path).confirmations()) == [product.id]
 
 
+
+def test_a_name_sharing_only_an_attribute_is_not_proposed(tmp_path):
+    receipts = [_receipt(1, [_item("Minze XXL", "1.49"), _item("Paprika rot", "0.99"), _item("KLC.Salami", "1.79")])]
+    state = ProductStore(tmp_path).snapshot()
+    bought = purchases_at_store(receipts, state, STORE)
+
+    nuts = _offer(number="1", title="K-CLASSIC", subtitle="Amerik./ägypt. Erdnüsse XXL")
+    tomatoes = _offer(number="2", title="Dtsch. Cherryrispentomaten, rot", subtitle="")
+    salami = _offer(number="3", title="GUTSMEISTER", subtitle="Salami")
+
+    assert candidates(nuts, bought, state) == []
+    assert candidates(tomatoes, bought, state) == []
+    assert candidates(salami, bought, state) == ["implicit:Kaufland:KLC.Salami"]
+
+
 # --- Offer verdicts ----------------------------------------------------------
 
 def _decided(data_dir, name: str, product_name: str, pack_size: str | None = None) -> str:

@@ -115,7 +115,7 @@ describe("OffersPage", () => {
     })
     render(<OffersPage />)
 
-    const confirm = await screen.findByRole("button", { name: 'Confirm the chosen Products for "ORIGINAL WAGNER"' })
+    const confirm = await screen.findByRole("button", { name: 'Confirm the chosen Products for "ORIGINAL WAGNER Die Backfrische oder Big City Pizza"' })
     expect((confirm as HTMLButtonElement).disabled).toBe(true)
     fireEvent.click(screen.getByLabelText(/Wagner Big City/))
     fireEvent.click(confirm)
@@ -132,7 +132,7 @@ describe("OffersPage", () => {
     })
     render(<OffersPage />)
 
-    fireEvent.click(await screen.findByRole("button", { name: '"MERCI" is none of mine' }))
+    fireEvent.click(await screen.findByRole("button", { name: '"MERCI Vielfalt" is none of mine' }))
 
     await waitFor(() => expect(sentBody(fetchMock, "POST", "/api/offers/confirmations")).toEqual({ number: "02502581", product_keys: [] }))
   })

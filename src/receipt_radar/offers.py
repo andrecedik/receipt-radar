@@ -148,15 +148,21 @@ def covered_products(offer: Offer, state: ProductState, confirmations: dict[str,
     return None
 
 
-# Words on offers and receipts that say nothing about the product.
-_FILLER = {"je", "oder", "und", "versch", "sorten", "packg", "fl", "pet", "dtsch", "kl", "st", "bio",
-           "g", "kg", "ml", "l", "k"}
+# Words on offers and receipts that say nothing about which product it is:
+# packaging, origin, size and marketing words, and Kaufland's house-brand
+# prefixes on receipts (KLC., KBio., KVeg., KFav.).
+_FILLER = {
+    "oder", "und", "mit", "versch", "sorten", "packg", "pet", "dtsch", "bio", "xxl", "mini", "minis",
+    "premium", "pro", "classic", "original", "klc", "kbio", "kveg", "kfav",
+}
 
 
-def _tokens(text: str) -> set[str]:
+def _words(text: str) -> list[str]:
+    """The words of a name that can tell products apart, in order: three
+    letters or more, without umlauts or accents, and without filler."""
     text = text.lower().replace("ß", "ss")
     text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
-    return {t for t in re.findall(r"[a-z]{2,}", text) if t not in _FILLER}
+    return [w for w in re.findall(r"[a-z]{3,}", text) if w not in _FILLER]
 
 
 @dataclass
@@ -181,20 +187,25 @@ def purchases_at_store(receipts: list[Receipt], state: ProductState, store_numbe
     return bought
 
 
+def _fits(name: str, offer_words: set[str]) -> bool:
+    """A receipt or Product name fits an offer when the offer names its
+    first word, usually the product or brand, and at least half its words.
+    "Paprika rot" doesn't fit an offer for red tomatoes."""
+    words = _words(name)
+    return bool(words) and words[0] in offer_words and len(set(words) & offer_words) * 2 >= len(set(words))
+
+
 def candidates(offer: Offer, bought: dict[str, StorePurchases], state: ProductState) -> list[str]:
-    """Products the user bought whose name shares at least half its words
-    with the offer's brand and description."""
-    offer_tokens = _tokens(f"{offer.title} {offer.subtitle}")
+    """Products the user bought at the store whose name fits the offer's
+    brand and description, most bought first."""
+    offer_words = set(_words(f"{offer.title} {offer.subtitle}"))
     found = []
     for key, purchases in bought.items():
         product = state.product(key)
-        texts = [*purchases.names, *([product.name] if product else [])]
-        for text in texts:
-            tokens = _tokens(text)
-            if tokens and len(tokens & offer_tokens) * 2 >= len(tokens):
-                found.append(key)
-                break
-    return found
+        names = [*purchases.names, *([product.name] if product else [])]
+        if any(_fits(name, offer_words) for name in names):
+            found.append(key)
+    return sorted(found, key=lambda key: -len(bought[key].prices))
 
 
 class ProductVerdict(BaseModel):
@@ -351,4 +362,6 @@ def view_offers(fetched: FetchedOffers, receipts: list[Receipt], state: ProductS
         verdicts = offer_verdicts(offer, covered, bought, state, card=card)
         if verdicts:
             view.judged.append((offer, verdicts))
+    # The offers most likely to be the user's first: their candidates were bought most.
+    view.to_confirm.sort(key=lambda item: -max(len(bought[key].prices) for key in item[1]))
     return view

@@ -71,7 +71,7 @@ function ConfirmRow({ item, onAnswer }: { item: OfferToConfirm; onAnswer: (keys:
   const [chosen, setChosen] = useState<Set<string>>(new Set())
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const label = item.offer.title || item.offer.subtitle
+  const label = `${item.offer.title} ${item.offer.subtitle}`.trim()
 
   const answer = (keys: string[]) => {
     setBusy(true)
@@ -195,7 +195,7 @@ export function OffersPage() {
   return (
     <div className="flex flex-col gap-4">
       <Card>
-        <CardContent className="flex flex-col gap-3 pt-6">
+        <CardContent className="flex flex-col gap-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-sm text-muted-foreground">
               {state.store_number === null
@@ -222,6 +222,23 @@ export function OffersPage() {
         </CardContent>
       </Card>
 
+      {state.periods.map((period) => (
+        <Card key={`${period.sales_from}:${period.sales_to}`}>
+          <CardHeader>
+            <CardTitle>
+              {fmtDate(period.sales_from)} – {fmtDate(period.sales_to)}
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-3">
+            {[...period.offers]
+              .sort((a, b) => verdictRank(a) - verdictRank(b))
+              .map((offer) => (
+                <JudgedRow key={offer.number} offer={offer} />
+              ))}
+          </CardContent>
+        </Card>
+      ))}
+
       {state.to_confirm.length > 0 && (
         <Card>
           <CardHeader>
@@ -241,23 +258,6 @@ export function OffersPage() {
           </CardContent>
         </Card>
       )}
-
-      {state.periods.map((period) => (
-        <Card key={`${period.sales_from}:${period.sales_to}`}>
-          <CardHeader>
-            <CardTitle>
-              {fmtDate(period.sales_from)} – {fmtDate(period.sales_to)}
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-3">
-            {[...period.offers]
-              .sort((a, b) => verdictRank(a) - verdictRank(b))
-              .map((offer) => (
-                <JudgedRow key={offer.number} offer={offer} />
-              ))}
-          </CardContent>
-        </Card>
-      ))}
 
       {state.fetched_at && state.periods.length === 0 && state.to_confirm.length === 0 && (
         <p className="text-sm text-muted-foreground">None of these offers is for something you buy at this store.</p>
