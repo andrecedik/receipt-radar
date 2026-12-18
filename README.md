@@ -34,6 +34,13 @@ avoid becoming a data processor for other people's spending habits is to
 never hold their data at all. You run it, your receipts stay on your
 infrastructure, full stop.
 
+The one shared piece is the optional Product Catalog: which receipt names
+mean which products, per retailer, so not everyone has to map "Milka
+Haselnuss" by hand. It describes how a retailer prints its receipts, not
+what you bought. Your installation downloads it whole and never asks about
+single names, and your receipts, prices, dates and stores never leave it.
+See `docs/adr/0009-shared-product-catalog-as-the-one-exception-to-self-hosting.md`.
+
 ## Quick Start
 
 For a NAS or any Docker host:
@@ -83,6 +90,10 @@ needed:
   begins, or keep it as one product.
 - **Which product was this?** After a split, a purchase whose price fits
   none of the name's products is asked about once.
+- **The catalog disagrees** (only with the [Product Catalog](#shared-product-catalog-env-vars)
+  configured): a name you decided differently from the shared catalog.
+  Your decision applies until you choose: keep yours, or take the
+  catalog's. Names you never decided simply follow the catalog.
 
 ### Price Integrity Check
 
@@ -208,6 +219,29 @@ GROCY_API_KEY=your-grocy-api-key
 
 Optional. Leave unset and the app runs fine, `/api/grocy/*` just returns
 503.
+
+### Shared Product Catalog env vars
+
+```sh
+RECEIPT_RADAR_PLATFORM_URL=https://catalog-platform
+RECEIPT_RADAR_SUBMISSIONS=on
+```
+
+Optional, and off unless `RECEIPT_RADAR_PLATFORM_URL` is set. Then the app
+gets an anonymous Installation Key on its first sync, and syncs at startup
+and once a day (or on demand with `receipt-radar catalog sync`). Each sync
+downloads the catalog of every retailer you have receipts from.
+
+When you decide a name the catalog doesn't know, or at a price outside the
+catalog's range for that product, the app queues a Mapping Submission: the
+retailer, the receipt name, the product and the price paid, never the
+date, the store or anything about you. Each one waits a random 1 to 14
+days before it may be sent, so one receipt's names don't arrive together.
+Nothing is sent unless you also set `RECEIPT_RADAR_SUBMISSIONS=on`. The
+formats and HTTP calls are specified in `docs/catalog-format.md`.
+
+The platform isn't running yet, so for now there is nothing to point this
+at.
 
 ### Building locally instead of pulling
 

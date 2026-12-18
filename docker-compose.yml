@@ -12,4 +12,8 @@ services:
       # automatically); never hardcode the key here.
       - GROCY_URL=${GROCY_URL:-}
       - GROCY_API_KEY=${GROCY_API_KEY:-}
+      # Shared Product Catalog: off unless the platform URL is set. Sending
+      # Mapping Submissions is a separate opt-in (on).
+      - RECEIPT_RADAR_PLATFORM_URL=${RECEIPT_RADAR_PLATFORM_URL:-}
+      - RECEIPT_RADAR_SUBMISSIONS=${RECEIPT_RADAR_SUBMISSIONS:-}
     restart: unless-stopped
