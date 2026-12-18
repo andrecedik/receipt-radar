@@ -15,7 +15,7 @@ import httpx
 from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
-from receipt_radar.catalog import CatalogStore
+from receipt_radar.catalog import CatalogStore, ProductRef
 from receipt_radar.models import LineItem, Receipt, Store
 from receipt_radar.cli import app as cli_app
 from receipt_radar.platform_client import PlatformClient, sync
@@ -334,3 +334,28 @@ def test_a_malformed_send_reply_keeps_the_submissions_and_the_downloaded_catalog
     assert report.updated == ["Kaufland"]
     assert report.errors and report.sent == 0
     assert len(Outbox(tmp_path).entries()) == 1
+
+
+def test_a_failed_key_request_downloads_nothing_and_the_next_sync_tries_again(tmp_path):
+    platform = Platform({"kaufland": _catalog()})
+    platform.status["/v1/installations"] = 503
+    client = _client(platform)
+
+    report = sync(tmp_path, [_receipt("Kaufland", "r1")], client, now=T0)
+
+    assert report.errors
+    assert not (tmp_path / "platform" / "installation.json").exists()
+    assert platform.paths() == ["/v1/installations"]
+
+    del platform.status["/v1/installations"]
+    assert sync(tmp_path, [_receipt("Kaufland", "r1")], client, now=T0).updated == ["Kaufland"]
+
+
+def test_the_same_proposal_is_queued_once_whatever_the_price(tmp_path):
+    outbox = Outbox(tmp_path)
+    outbox.queue_mapping("Kaufland", "Toffifee", Decimal("1.99"), product=ProductRef(catalog_id="p-toffifee-125g"), now=T0)
+    outbox.queue_mapping("Kaufland", "Toffifee", Decimal("2.49"), product=ProductRef(catalog_id="p-toffifee-125g"), now=T0)
+    assert len(outbox.entries()) == 1
+
+    outbox.queue_mapping("Kaufland", "Toffifee", Decimal("1.99"), non_product=True, now=T0)
+    assert len(outbox.entries()) == 2
