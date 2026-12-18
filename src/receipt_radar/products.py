@@ -130,6 +130,11 @@ class ProductStore:
     def set_schema_version(self, version: int) -> None:
         _write_json(self._meta_path, {"schema_version": version})
 
+    def clear(self) -> None:
+        """Removes every Product and Product Mapping."""
+        self._products_path.unlink(missing_ok=True)
+        self._mappings_path.unlink(missing_ok=True)
+
 
     def all_products(self) -> dict[str, Product]:
         raw = _read_json(self._products_path, [])

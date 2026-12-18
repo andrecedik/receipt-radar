@@ -9,6 +9,7 @@ import threading
 from datetime import datetime
 from decimal import Decimal
 
+from receipt_radar.grocy import push_newly_ready
 from receipt_radar.grocy_store import GrocyStore, LineItemPushState
 from receipt_radar.models import LineItem, Receipt, Store
 from receipt_radar.product_migration import ensure_migrated
@@ -32,6 +33,14 @@ def _receipt(rid, line_items, day=1, retailer="Kaufland") -> Receipt:
         receipt_id=rid, purchased_at=datetime(2026, 11, day, 10, 0), store=Store(name=retailer),
         line_items=line_items, total=sum((li.total_price for li in line_items), Decimal(0)),
     )
+
+
+class _RecordingClient:
+    def __init__(self):
+        self.calls = []
+
+    def add_stock(self, **kwargs):
+        self.calls.append(kwargs)
 
 
 def _write_v1(tmp_path, entries: dict[str, dict]) -> None:
@@ -105,14 +114,30 @@ def test_a_skipped_line_on_an_already_pushed_receipt_is_recorded_as_unlinked(tmp
     gs.set_push_state("r1", 0, LineItemPushState(status="pushed"))
     receipts = [
         _receipt("r1", [_item("Milch"), _item("Tragetasche", "0.30")]),
-        _receipt("r2", [_item("Tragetasche", "0.30")]),  # never pushed
+        _receipt("r2", [_item("Tragetasche", "0.30")]),  # pushed, but v1 recorded nothing
+        _receipt("r3", [_item("Tragetasche", "0.30"), _item("Brot")]),  # never ready in v1
     ]
 
     ensure_migrated(tmp_path, receipts)
 
     assert gs.get_push_state("r1")[1].status == "unlinked"
     assert gs.get_push_state("r1")[0].status == "pushed"
-    assert gs.get_push_state("r2") == {}
+    assert gs.get_push_state("r2")[0].status == "unlinked"
+    assert gs.get_push_state("r3") == {}
+
+
+def test_linking_a_kept_out_product_later_pushes_no_old_purchase(tmp_path):
+    _write_v1(tmp_path, {"Tragetasche": {"skipped": True}})
+    receipts = [_receipt("r1", [_item("Tragetasche", "0.30")])]
+    ensure_migrated(tmp_path, receipts)
+    ps = ProductStore(tmp_path)
+    bag = next(iter(ps.all_products().values()))
+    ps.link_grocy(bag.id, 99)
+    client = _RecordingClient()
+
+    push_newly_ready(receipts, ps.snapshot(), GrocyStore(data_dir=tmp_path), client, product_ids={bag.id})
+
+    assert client.calls == []
 
 
 def test_running_the_migration_twice_changes_nothing(tmp_path):
@@ -125,6 +150,27 @@ def test_running_the_migration_twice_changes_nothing(tmp_path):
     ensure_migrated(tmp_path, receipts)
 
     assert ProductStore(tmp_path).snapshot() == before
+
+
+def test_a_migration_cut_off_halfway_starts_over_on_the_next_start(tmp_path):
+    _write_v1(tmp_path, {"Milch": {"id": 1}})
+    receipts = [_receipt("r1", [_item("Milch")])]
+    ProductStore(tmp_path).create_product("Milch", origin="migration", grocy_product_id=1)
+
+    ensure_migrated(tmp_path, receipts)
+
+    assert [p.name for p in ProductStore(tmp_path).all_products().values()] == ["Milch"]
+
+
+def test_a_v1_entry_without_a_grocy_id_becomes_a_product_awaiting_a_link(tmp_path):
+    grocy_dir = tmp_path / "grocy"
+    grocy_dir.mkdir()
+    (grocy_dir / "mappings.json").write_text(json.dumps({"Milch": {"skipped": False}}), encoding="utf-8")
+
+    ensure_migrated(tmp_path, [_receipt("r1", [_item("Milch")])])
+
+    (product,) = ProductStore(tmp_path).all_products().values()
+    assert not product.grocy_link_decided
 
 
 def test_a_second_process_waits_for_the_lock_and_finds_the_migration_done(tmp_path):

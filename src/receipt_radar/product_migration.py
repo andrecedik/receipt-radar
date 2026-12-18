@@ -53,6 +53,9 @@ def ensure_migrated(data_dir: Path, receipts: list[Receipt]) -> MigrationReport 
 
 
 def _migrate(data_dir: Path, product_store: ProductStore, receipts: list[Receipt]) -> MigrationReport:
+    # A run that was cut off leaves part of its Products behind without the
+    # schema version; start over rather than create a second set.
+    product_store.clear()
     report = MigrationReport()
     v1_path = data_dir / "grocy" / "mappings.json"
     v1 = json.loads(v1_path.read_text("utf-8")) if v1_path.exists() else {}
@@ -89,7 +92,7 @@ def _migrate(data_dir: Path, product_store: ProductStore, receipts: list[Receipt
             kept_out.update((r, name) for r in product_retailers)
         else:
             product = product_store.create_product(
-                name, origin="migration", grocy_product_id=entry["grocy_product_id"],
+                name, origin="migration", grocy_product_id=entry.get("grocy_product_id"),
             )
             report.grocy_links += 1
             product_retailers = at
@@ -97,7 +100,7 @@ def _migrate(data_dir: Path, product_store: ProductStore, receipts: list[Receipt
         for retailer in product_retailers:
             product_store.decide_mapping(retailer, name, product_ids=[product.id], decided_by="migration")
 
-    _record_skipped_lines_as_unlinked(data_dir, receipts, kept_out)
+    _record_skipped_lines_as_unlinked(data_dir, receipts, kept_out, set(v1))
 
     product_store.set_schema_version(SCHEMA_VERSION)
     if v1_path.exists():
@@ -106,15 +109,17 @@ def _migrate(data_dir: Path, product_store: ProductStore, receipts: list[Receipt
 
 
 def _record_skipped_lines_as_unlinked(
-    data_dir: Path, receipts: list[Receipt], kept_out: set[tuple[str, str]]
+    data_dir: Path, receipts: list[Receipt], kept_out: set[tuple[str, str]], v1_names: set[str]
 ) -> None:
     """v1 recorded nothing for skipped lines. On a receipt that was already
     pushed, such a line now needs an "unlinked" entry, or linking its
-    Product to Grocy later would push that old purchase."""
+    Product to Grocy later would push that old purchase. A receipt whose
+    lines were all skipped has no push state at all, so every receipt v1
+    had a decision for on each line counts as pushed."""
     grocy_store = GrocyStore(data_dir=data_dir)
     for r in receipts:
         state = grocy_store.get_push_state(r.receipt_id)
-        if not state:
+        if not state and not all(li.name in v1_names for li in r.line_items):
             continue
         for index, li in enumerate(r.line_items):
             if index in state or li.tax_class is None or (r.store.name, li.name) not in kept_out:
