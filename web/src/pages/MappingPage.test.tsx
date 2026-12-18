@@ -100,6 +100,71 @@ describe("MappingPage", () => {
     })
   })
 
+  it("keeps a decided row busy until the reload replaces it", async () => {
+    let reloads = 0
+    let finishReload: () => void = () => {}
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        const key = `${init?.method ?? "GET"} ${url.split("?")[0]}`
+        const ok = (body: unknown) => Promise.resolve({ ok: true, json: async () => body })
+        if (key === "GET /api/grocy/settings") return ok(grocy(false))
+        if (key === "GET /api/products") return ok([])
+        if (key === "POST /api/mappings") return ok({ pushed_receipt_ids: [] })
+        if (key === "GET /api/mappings/pending") {
+          reloads += 1
+          if (reloads === 1) return ok(MILCH)
+          return new Promise((resolve) => {
+            finishReload = () => resolve({ ok: true, json: async () => pending() })
+          })
+        }
+        throw new Error(`Unmocked fetch: ${key}`)
+      }),
+    )
+    render(<MappingPage />, { wrapper: MemoryRouter })
+    await waitFor(() => expect(screen.getByText("Milch")).toBeTruthy())
+
+    fireEvent.click(screen.getByRole("button", { name: '"Milch" is not a product' }))
+    await waitFor(() => expect(reloads).toBe(2))
+    await new Promise((r) => setTimeout(r, 0))
+    const button = screen.getByRole("button", { name: '"Milch" is not a product' }) as HTMLButtonElement
+    expect(button.disabled).toBe(true)
+
+    finishReload()
+    await waitFor(() => expect(screen.queryByText("Milch")).toBeNull())
+  })
+
+  it("shows the newest list when an older reload answers last", async () => {
+    let reloads = 0
+    const answers: ((body: PendingMappings) => void)[] = []
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        const key = `${init?.method ?? "GET"} ${url.split("?")[0]}`
+        const ok = (body: unknown) => Promise.resolve({ ok: true, json: async () => body })
+        if (key === "GET /api/grocy/settings") return ok(grocy(false))
+        if (key === "GET /api/products") return ok([])
+        if (key === "GET /api/mappings/pending") {
+          reloads += 1
+          if (reloads === 1) return ok(MILCH)
+          return new Promise((resolve) => answers.push((body) => resolve({ ok: true, json: async () => body })))
+        }
+        throw new Error(`Unmocked fetch: ${key}`)
+      }),
+    )
+    render(<MappingPage />, { wrapper: MemoryRouter })
+    await waitFor(() => expect(screen.getByText("Milch")).toBeTruthy())
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }))
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }))
+    await waitFor(() => expect(answers).toHaveLength(2))
+    answers[1](pending())
+    await waitFor(() => expect(screen.queryByText("Milch")).toBeNull())
+    answers[0](MILCH)
+    await new Promise((r) => setTimeout(r, 0))
+    expect(screen.queryByText("Milch")).toBeNull()
+  })
+
   it("marks a name as not a product", async () => {
     mockFetch({
       "GET /api/mappings/pending": [MILCH, pending()],

@@ -26,6 +26,11 @@ describe("split helpers", () => {
     expect(boundariesFor(rows, [1])).toEqual(["2.90"])
   })
 
+  it("keeps the boundary strictly between prices one cent apart", () => {
+    const close = priceRows(["0.49", "0.50"])
+    expect(boundariesFor(close, [0])).toEqual(["0.495"])
+  })
+
   it("previews purchase count and price range per resulting Product", () => {
     expect(previewSplit(rows, [1])).toEqual([
       { count: 3, min: 0.99, max: 1.11 },

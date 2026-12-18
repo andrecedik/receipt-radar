@@ -1,5 +1,5 @@
 import { LoaderCircle, RefreshCw } from "lucide-react"
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import {
@@ -39,7 +39,7 @@ import type { GrocyProduct } from "@/lib/types"
 interface PageContext {
   products: ProductSummary[]
   grocyConnected: boolean
-  onDone: () => void
+  onDone: () => Promise<void>
 }
 
 function errorText(err: unknown, fallback: string): string {
@@ -47,7 +47,7 @@ function errorText(err: unknown, fallback: string): string {
 }
 
 /** Runs one request for a row, tracking busy state and the server's error. */
-function useAction(onDone: () => void) {
+function useAction(onDone: () => Promise<void>) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const run = async (action: () => Promise<unknown>) => {
@@ -55,7 +55,9 @@ function useAction(onDone: () => void) {
     setError(null)
     try {
       await action()
-      onDone()
+      // Stay busy until the reload has replaced this row, or a second click
+      // would send the same decision again.
+      await onDone()
     } catch (err) {
       setError(errorText(err, "Something went wrong."))
     } finally {
@@ -302,7 +304,7 @@ function ProductChooser({
         {extraActions}
       </div>
       {mode === "existing" && (
-        <ProductSearch products={ctx.products} onPick={(p) => onSubmit({ product_id: p.id })} />
+        <ProductSearch products={ctx.products} onPick={(p) => !busy && onSubmit({ product_id: p.id })} />
       )}
       {mode === "new" && (
         <div className="flex flex-col gap-2">
@@ -556,17 +558,22 @@ export function MappingPage() {
   const [grocyConnected, setGrocyConnected] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
 
-  const reload = useCallback(
-    () =>
-      Promise.all([fetchPendingMappings(), fetchProducts()])
-        .then(([p, list]) => {
-          setPending(p)
-          setProducts(list)
-          setLoadError(null)
-        })
-        .catch((err) => setLoadError(errorText(err, "Could not load pending mappings."))),
-    [],
-  )
+  // Only the newest reload may update the page: an older one answering
+  // last would bring back rows that were already decided.
+  const latestReload = useRef(0)
+  const reload = useCallback((): Promise<void> => {
+    const request = ++latestReload.current
+    return Promise.all([fetchPendingMappings(), fetchProducts()])
+      .then(([p, list]) => {
+        if (request !== latestReload.current) return
+        setPending(p)
+        setProducts(list)
+        setLoadError(null)
+      })
+      .catch((err) => {
+        if (request === latestReload.current) setLoadError(errorText(err, "Could not load pending mappings."))
+      })
+  }, [])
 
   useEffect(() => {
     void reload()
@@ -575,7 +582,7 @@ export function MappingPage() {
       .catch(() => setGrocyConnected(false))
   }, [reload])
 
-  const ctx: PageContext = { products, grocyConnected, onDone: () => void reload() }
+  const ctx: PageContext = { products, grocyConnected, onDone: reload }
 
   return (
     <div className="flex flex-col gap-4">

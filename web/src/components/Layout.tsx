@@ -20,10 +20,14 @@ function usePendingMappingCount(): number | null {
   const [count, setCount] = useState<number | null>(null)
   useEffect(() => {
     let cancelled = false
-    const load = () =>
-      fetchPendingMappings()
-        .then((p) => !cancelled && setCount(p.count))
-        .catch(() => !cancelled && setCount(null))
+    let latest = 0
+    const load = () => {
+      const request = ++latest
+      const current = () => !cancelled && request === latest
+      return fetchPendingMappings()
+        .then((p) => current() && setCount(p.count))
+        .catch(() => current() && setCount(null))
+    }
     void load()
     window.addEventListener(MAPPINGS_CHANGED, load)
     return () => {

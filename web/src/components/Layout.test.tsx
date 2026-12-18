@@ -36,6 +36,35 @@ describe("Layout", () => {
     await waitFor(() => expect(screen.getByLabelText("2 to decide")).toBeTruthy())
   })
 
+  it("keeps the newest count when an older answer arrives last", async () => {
+    const answers: ((count: number) => void)[] = []
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        () =>
+          new Promise((resolve) =>
+            answers.push((count) =>
+              resolve({
+                ok: true,
+                json: async () => ({ ambiguous: [], flagged: [], undecided: [], grocy_undecided: [], count }),
+              }),
+            ),
+          ),
+      ),
+    )
+    render(<Layout />, { wrapper: MemoryRouter })
+    act(() => {
+      window.dispatchEvent(new Event(MAPPINGS_CHANGED))
+    })
+    await waitFor(() => expect(answers).toHaveLength(2))
+
+    answers[1](1)
+    await waitFor(() => expect(screen.getByLabelText("1 to decide")).toBeTruthy())
+    answers[0](5)
+    await new Promise((r) => setTimeout(r, 0))
+    expect(screen.getByLabelText("1 to decide")).toBeTruthy()
+  })
+
   it("shows no count without a server", async () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("Failed to fetch")))
     render(<Layout />, { wrapper: MemoryRouter })

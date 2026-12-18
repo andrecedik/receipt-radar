@@ -173,12 +173,17 @@ export function priceRows(prices: string[]): { price: number; count: number }[] 
 }
 
 /** A divider after row i puts the boundary halfway between that row's price
- * and the next one, rounded to cents, so a small price change later still
- * lands on the same side. */
+ * and the next one, so a small price change later still lands on the same
+ * side. Prices one cent apart get a half-cent boundary: rounded to cents it
+ * would equal the lower price, which the server files above the boundary. */
 export function boundariesFor(rows: { price: number }[], dividers: number[]): string[] {
   return [...dividers]
     .sort((a, b) => a - b)
-    .map((i) => ((rows[i].price + rows[i + 1].price) / 2).toFixed(2))
+    .map((i) => {
+      const mid = (rows[i].price + rows[i + 1].price) / 2
+      const halfCent = mid.toFixed(3)
+      return halfCent.endsWith("0") ? mid.toFixed(2) : halfCent
+    })
 }
 
 /** What each resulting Product would cover: purchase count and price range. */
