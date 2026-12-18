@@ -1,0 +1,57 @@
+{
+  "format_version": 1,
+  "catalog_version": "2027-01-04.1",
+  "retailer": "Kaufland",
+  "product_lines": [
+    { "id": "pl-milka-haselnuss", "name": "Milka Haselnuss" }
+  ],
+  "products": [
+    {
+      "id": "p-milka-haselnuss-100g",
+      "name": "Milka Haselnuss 100 g",
+      "pack_size_value": "100",
+      "pack_size_unit": "g",
+      "ean": null,
+      "product_line_id": "pl-milka-haselnuss",
+      "origins": []
+    },
+    {
+      "id": "p-milka-maxx-haselnuss",
+      "name": "Milka Maxx Haselnuss",
+      "pack_size_value": null,
+      "pack_size_unit": null,
+      "ean": null,
+      "product_line_id": "pl-milka-haselnuss",
+      "origins": []
+    },
+    {
+      "id": "p-toffifee-125g",
+      "name": "Toffifee 125 g",
+      "pack_size_value": "125",
+      "pack_size_unit": "g",
+      "ean": null,
+      "product_line_id": null,
+      "origins": []
+    }
+  ],
+  "mappings": [
+    {
+      "name": "Milka Haselnuss",
+      "version": 3,
+      "products": [
+        { "product_id": "p-milka-haselnuss-100g", "band": { "min": "0.69", "max": "1.29" } },
+        { "product_id": "p-milka-maxx-haselnuss", "band": { "min": "2.49", "max": "3.49" } }
+      ]
+    },
+    {
+      "name": "Toffifee",
+      "version": 1,
+      "products": [{ "product_id": "p-toffifee-125g", "band": null }]
+    },
+    { "name": "Pfandartikel", "version": 1, "non_product": true },
+    { "name": "Tragetasche", "version": 2, "non_product": true }
+  ],
+  "offer_coverage": [
+    { "offer_number": "07123456", "product_ids": ["p-milka-haselnuss-100g"] }
+  ]
+}

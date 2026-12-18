@@ -66,7 +66,7 @@ def _map(ps: ProductStore, name: str, *, grocy_id: int | None = None, not_in_gro
 
 def _ready(receipt, ps):
     state = ps.snapshot()
-    return push_readiness(resolve_receipt(receipt, state), state.products)
+    return push_readiness(resolve_receipt(receipt, state), state)
 
 
 def test_a_fully_decided_receipt_is_ready_and_pushes_only_linked_lines(tmp_path):

@@ -9,11 +9,17 @@ For one line, in order:
 
 1. A discount line (no tax class) is a Non-Product Line, whatever its name.
 2. The user's answer for that very line, if its receipt name still matches.
-3. The Product Mapping for retailer + name: a Non-Product Line, one
-   Product, or several Products told apart by the split's price
-   boundaries -- the line's price after its own discounts picks one.
-4. The built-in Non-Product list.
-5. Otherwise the name is its own implicit Product until someone decides it.
+3. The Product Mapping for retailer + name, decided by the user or by the
+   migration: a Non-Product Line, one Product, or several Products told
+   apart by the split's price boundaries -- the line's price after its own
+   discounts picks one.
+4. The Product Catalog's mapping for retailer + name, whose Price Bands
+   tell several Products apart the same way.
+5. The built-in Non-Product list.
+6. Otherwise the name is its own implicit Product until someone decides it.
+
+A catalog Product that came from one of this installation's own Products
+resolves to that local Product, so both share one price history.
 """
 
 from __future__ import annotations
@@ -26,10 +32,11 @@ from typing import Literal
 from .models import Receipt
 from .non_product_names import is_builtin_non_product
 from .line_prices import attach_item_discounts, effective_unit_price
+from .catalog import CatalogMapping
 from .products import Mapping, ProductState
 
 Status = Literal["decided", "implicit", "ambiguous", "non_product"]
-Source = Literal["user", "migration", "builtin", "implicit", "discount"]
+Source = Literal["user", "migration", "catalog", "builtin", "implicit", "discount"]
 
 
 @dataclass(frozen=True)
@@ -91,6 +98,18 @@ def _resolve_mapped(
     )
 
 
+def _resolve_catalog(index: int, name: str, mapping: CatalogMapping, price: Decimal, state: ProductState) -> LineResolution:
+    if mapping.non_product:
+        return LineResolution(index, name, "non_product", "catalog", effective_unit_price=price)
+    ids = [state.canonical_id(pid) for pid in mapping.product_ids]
+    if len(ids) == 1:
+        return LineResolution(index, name, "decided", "catalog", ids[0], effective_unit_price=price)
+    fitting = [pid for pid, mp in zip(ids, mapping.products) if mp.band is not None and mp.band.contains(price)]
+    if len(fitting) == 1:
+        return LineResolution(index, name, "decided", "catalog", fitting[0], effective_unit_price=price)
+    return LineResolution(index, name, "ambiguous", "catalog", candidates=tuple(ids), effective_unit_price=price)
+
+
 def resolve_receipt(receipt: Receipt, state: ProductState) -> list[LineResolution]:
     """One LineResolution per line item, in line order."""
     retailer = receipt.store.name
@@ -107,15 +126,18 @@ def resolve_receipt(receipt: Receipt, state: ProductState) -> list[LineResolutio
         price = prices[index]
 
         assignment = state.assignments.get((receipt.receipt_id, index))
-        if assignment is not None and assignment.name == name and assignment.product_id in state.products:
+        if assignment is not None and assignment.name == name and state.product(assignment.product_id):
             result.append(LineResolution(
                 index, name, "decided", "user", assignment.product_id, effective_unit_price=price,
             ))
             continue
 
         mapping = state.mappings.get((retailer, name))
+        catalog_mapping = state.catalog_mapping(retailer, name)
         if mapping is not None:
             result.append(_resolve_mapped(index, name, mapping, price, state, retailer))
+        elif catalog_mapping is not None:
+            result.append(_resolve_catalog(index, name, catalog_mapping, price, state))
         elif is_builtin_non_product(retailer, name):
             result.append(LineResolution(index, name, "non_product", "builtin", effective_unit_price=price))
         else:
@@ -124,3 +146,31 @@ def resolve_receipt(receipt: Receipt, state: ProductState) -> list[LineResolutio
                 effective_unit_price=price,
             ))
     return result
+
+
+@dataclass(frozen=True)
+class CatalogConflict:
+    """A name the user (or the migration) decided one way and the Product
+    Catalog maps another. The user's decision applies until they choose."""
+
+    retailer: str
+    name: str
+    version: int  # the catalog mapping's version
+    mine: Mapping
+    catalog: CatalogMapping
+
+
+def _agrees(mine: Mapping, theirs: CatalogMapping, state: ProductState) -> bool:
+    if mine.non_product or theirs.non_product:
+        return mine.non_product == theirs.non_product
+    return set(mine.product_ids) == {state.canonical_id(pid) for pid in theirs.product_ids}
+
+
+def catalog_conflicts(state: ProductState) -> list[CatalogConflict]:
+    """Every decided name whose catalog mapping says something else."""
+    conflicts = []
+    for (retailer, name), mine in state.mappings.items():
+        theirs = state.catalog_mapping(retailer, name)
+        if theirs is not None and not _agrees(mine, theirs, state):
+            conflicts.append(CatalogConflict(retailer, name, theirs.version, mine, theirs))
+    return conflicts

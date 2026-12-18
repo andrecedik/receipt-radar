@@ -7,7 +7,8 @@ like the rest of the data dir. Nothing here talks to the network or to
 Grocy -- a Product's Grocy link is only an id we remember.
 
 What a receipt line *is* gets decided in product_resolution.py, which
-reads a :class:`ProductState` snapshot of this store.
+reads a :class:`ProductState` snapshot of this store and of the downloaded
+Product Catalogs (catalog.py).
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import uuid
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
@@ -23,6 +25,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
+from .catalog import Catalog, CatalogMapping, CatalogStore, origin_hash
 from .store import default_data_dir
 
 DecidedBy = Literal["user", "migration"]
@@ -31,7 +34,8 @@ DecidedBy = Literal["user", "migration"]
 class Product(BaseModel):
     """One variety in one pack size. Its Grocy link has three states:
     undecided (neither field set), linked (``grocy_product_id``) or
-    explicitly kept out of Grocy (``not_in_grocy``)."""
+    explicitly kept out of Grocy (``not_in_grocy``). A Product from the
+    Product Catalog carries this installation's own Grocy link."""
 
     id: str
     name: str
@@ -40,7 +44,7 @@ class Product(BaseModel):
     ean: str | None = None
     grocy_product_id: int | None = None
     not_in_grocy: bool = False
-    origin: DecidedBy
+    origin: DecidedBy | Literal["catalog"]
 
     @property
     def grocy_link_decided(self) -> bool:
@@ -96,6 +100,37 @@ class ProductState:
     mappings: dict[NameKey, Mapping] = field(default_factory=dict)
     assignments: dict[LineKey, LineAssignment] = field(default_factory=dict)
     split_reviews: dict[NameKey, SplitReview] = field(default_factory=dict)
+    catalogs: dict[str, Catalog] = field(default_factory=dict)  # by retailer
+    # Catalog Products as this installation sees them, with its Grocy links;
+    # those that are one of its own local Products are left out.
+    catalog_products: dict[str, Product] = field(default_factory=dict)
+    aliases: dict[str, str] = field(default_factory=dict)  # catalog id -> local id
+
+    def product(self, product_id: str) -> Product | None:
+        return self.products.get(product_id) or self.catalog_products.get(product_id)
+
+    def catalog_mapping(self, retailer: str, name: str) -> CatalogMapping | None:
+        catalog = self.catalogs.get(retailer)
+        return catalog.mapping(name) if catalog else None
+
+    def canonical_id(self, product_id: str) -> str:
+        """A catalog Product that came from one of this installation's own
+        Products is that local Product."""
+        return self.aliases.get(product_id, product_id)
+
+
+def _aliases(catalogs: dict[str, Catalog], local_ids) -> dict[str, str]:
+    # An origin listed on more than one catalog Product proves nothing.
+    by_hash = {origin_hash(pid): pid for pid in local_ids}
+    listed = Counter(h for c in catalogs.values() for p in c.products for h in set(p.origins))
+    aliases = {}
+    for catalog in catalogs.values():
+        for product in catalog.products:
+            for h in product.origins:
+                if listed[h] == 1 and h in by_hash:
+                    aliases[product.id] = by_hash[h]
+                    break
+    return aliases
 
 
 def _write_json(path: Path, data) -> None:
@@ -121,6 +156,9 @@ class ProductStore:
         self._mappings_path = self.products_dir / "mappings.json"
         self._assignments_path = self.products_dir / "assignments.json"
         self._split_reviews_path = self.products_dir / "split_reviews.json"
+        # Grocy links of catalog Products: the catalog has the Product, the
+        # link is this installation's own.
+        self._catalog_links_path = self.products_dir / "catalog_links.json"
         self._meta_path = self.products_dir / "meta.json"
 
 
@@ -155,12 +193,34 @@ class ProductStore:
         raw = _read_json(self._split_reviews_path, [])
         return {(s["retailer"], s["name"]): SplitReview.model_validate(s) for s in raw}
 
+    def _catalog_links(self) -> dict[str, dict]:
+        return {link["product_id"]: link for link in _read_json(self._catalog_links_path, [])}
+
     def snapshot(self) -> ProductState:
+        products = self.all_products()
+        catalogs = CatalogStore(self.data_dir).load_all()
+        aliases = _aliases(catalogs, products)
+        links = self._catalog_links()
+        catalog_products = {}
+        for catalog in catalogs.values():
+            for cp in catalog.products:
+                if cp.id in aliases:
+                    continue
+                link = links.get(cp.id, {})
+                catalog_products[cp.id] = Product(
+                    id=cp.id, name=cp.name, pack_size_value=cp.pack_size_value,
+                    pack_size_unit=cp.pack_size_unit, ean=cp.ean, origin="catalog",
+                    grocy_product_id=link.get("grocy_product_id"),
+                    not_in_grocy=link.get("not_in_grocy", False),
+                )
         return ProductState(
-            products=self.all_products(),
+            products=products,
             mappings=self.all_mappings(),
             assignments=self.all_assignments(),
             split_reviews=self.all_split_reviews(),
+            catalogs=catalogs,
+            catalog_products=catalog_products,
+            aliases=aliases,
         )
 
 
@@ -198,14 +258,24 @@ class ProductStore:
         self._save_products(products)
         return products[product_id]
 
-    def link_grocy(self, product_id: str, grocy_product_id: int) -> Product:
-        return self.update_product(product_id, grocy_product_id=grocy_product_id, not_in_grocy=False)
+    def _set_grocy_link(self, product_id: str, grocy_product_id: int | None, not_in_grocy: bool) -> None:
+        if product_id in self.all_products():
+            self.update_product(product_id, grocy_product_id=grocy_product_id, not_in_grocy=not_in_grocy)
+            return
+        links = self._catalog_links()
+        links[product_id] = {
+            "product_id": product_id, "grocy_product_id": grocy_product_id, "not_in_grocy": not_in_grocy,
+        }
+        _write_json(self._catalog_links_path, list(links.values()))
 
-    def mark_not_in_grocy(self, product_id: str) -> Product:
-        return self.update_product(product_id, grocy_product_id=None, not_in_grocy=True)
+    def link_grocy(self, product_id: str, grocy_product_id: int) -> None:
+        self._set_grocy_link(product_id, grocy_product_id, False)
 
-    def clear_grocy_link(self, product_id: str) -> Product:
-        return self.update_product(product_id, grocy_product_id=None, not_in_grocy=False)
+    def mark_not_in_grocy(self, product_id: str) -> None:
+        self._set_grocy_link(product_id, None, True)
+
+    def clear_grocy_link(self, product_id: str) -> None:
+        self._set_grocy_link(product_id, None, False)
 
     def decide_mapping(
         self,

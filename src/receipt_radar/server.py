@@ -279,8 +279,8 @@ def create_app(
                         "name": line.name, "price": _cents(line.effective_unit_price),
                         "purchased_at": r.purchased_at.isoformat(),
                         "candidates": [
-                            _product_summary(state.products[pid], stats)
-                            for pid in line.candidates if pid in state.products
+                            _product_summary(state.product(pid), stats)
+                            for pid in line.candidates if state.product(pid)
                         ],
                     })
                 elif line.status == "implicit" and not pushed and key not in flagged_keys:
@@ -290,7 +290,7 @@ def create_app(
                     entry["purchases"] += 1
                     entry["last_price"] = _cents(line.effective_unit_price)
                 elif line.status == "decided" and grocy_client is not None and not pushed:
-                    product = state.products.get(line.product_key)
+                    product = state.product(line.product_key)
                     if product is not None and not product.grocy_link_decided:
                         grocy_undecided[product.id] = product
 
@@ -412,7 +412,10 @@ def create_app(
     @app.put("/api/products/{product_id}/grocy-link")
     def change_grocy_link(product_id: str, body: _GrocyLinkChange) -> dict:
         _require_grocy()
-        product = _require_product(product_id)
+        # A catalog Product can't be edited here, but its Grocy link is ours.
+        product = product_store.snapshot().product(product_id)
+        if product is None:
+            raise HTTPException(404, detail="Product not found.")
         if body.kind == "none":
             product_store.clear_grocy_link(product_id)
         else:
@@ -446,8 +449,8 @@ def create_app(
             ready_to_push = False
             if grocy_client is not None and not push_state:
                 lines = resolve_receipt(r, state)
-                ready_to_push = push_readiness(lines, state.products) and any(
-                    line.status == "decided" and state.products[line.product_key].grocy_product_id is not None
+                ready_to_push = push_readiness(lines, state) and any(
+                    line.status == "decided" and state.product(line.product_key).grocy_product_id is not None
                     for line in lines
                 )
             if failed or ready_to_push:
@@ -474,7 +477,7 @@ def create_app(
             raise HTTPException(404, detail="Receipt not found.")
         receipt = store.load(receipt_id)
         state = product_store.snapshot()
-        if not push_readiness(resolve_receipt(receipt, state), state.products):
+        if not push_readiness(resolve_receipt(receipt, state), state):
             raise HTTPException(409, detail="Receipt is not fully mapped yet.")
         all_ok = push_receipt(receipt, state, grocy_store, grocy_client)
         return {"all_pushed": all_ok}

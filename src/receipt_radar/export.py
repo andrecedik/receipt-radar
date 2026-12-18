@@ -138,7 +138,7 @@ def _product_fields(line, state: ProductState) -> dict:
     """Which Product a line is, for Item Price History on the site. Only
     decided and implicit lines carry a key: an ambiguous line or a
     Non-Product Line belongs in no Product's history."""
-    product = state.products.get(line.product_key) if line.status == "decided" else None
+    product = state.product(line.product_key) if line.status == "decided" else None
     return {
         "product_key": line.product_key if line.has_product else None,
         "product_name": product.name if product else (line.name if line.status == "implicit" else None),

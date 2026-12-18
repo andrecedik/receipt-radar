@@ -6,7 +6,11 @@ import httpx
 from datetime import datetime
 from decimal import Decimal
 
+from pathlib import Path
+
 from fastapi.testclient import TestClient
+
+from receipt_radar.catalog import CatalogStore
 
 from receipt_radar.grocy_client import GrocyLocation, GrocyProduct, GrocyQuantityUnit
 from receipt_radar.grocy_store import GrocyProductDefaults, GrocyStore
@@ -14,6 +18,8 @@ from receipt_radar.models import LineItem, Receipt, Store
 from receipt_radar.products import ProductStore
 from receipt_radar.server import create_app
 from receipt_radar.store import ReceiptStore
+
+CATALOG_FIXTURE = Path(__file__).parent / "fixtures" / "catalog" / "kaufland-v1.json"
 
 
 def _client(tmp_path):
@@ -454,6 +460,20 @@ def test_a_second_product_can_link_to_an_already_linked_grocy_product(tmp_path):
 
     assert res.status_code == 200
     assert ps.get_product(box.id).grocy_product_id == 7
+
+
+def test_a_catalog_product_gets_its_grocy_link_and_then_pushes(tmp_path):
+    fake = _FakeGrocyClient()
+    client, store, _gs = _grocy_client_app(tmp_path, grocy_client=fake)
+    CatalogStore(tmp_path / "data").save(json.loads(CATALOG_FIXTURE.read_text("utf-8")))
+    store.save(_receipt_with_one_item("r1", "Toffifee", "1.99"))
+    [pending] = client.get("/api/mappings/pending").json()["grocy_undecided"]
+    assert pending["id"] == "p-toffifee-125g"
+
+    res = client.put("/api/products/p-toffifee-125g/grocy-link", json={"kind": "existing", "grocy_product_id": 5})
+
+    assert res.json() == {"pushed_receipt_ids": ["r1"]}
+    assert fake.added == [5]
 
 
 def test_products_can_be_listed_and_edited(tmp_path):

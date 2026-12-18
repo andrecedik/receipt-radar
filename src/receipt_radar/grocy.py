@@ -11,7 +11,7 @@ from datetime import datetime
 from .grocy_store import GrocyStore, LineItemPushState
 from .models import Receipt
 from .product_resolution import LineResolution, resolve_receipt
-from .products import Product, ProductState
+from .products import ProductState
 
 # Push-state outcomes that end a line's push for good. "unlinked" marks a
 # line whose Product had no Grocy link when its receipt was pushed: a link
@@ -19,7 +19,7 @@ from .products import Product, ProductState
 _DONE = {"pushed", "unlinked"}
 
 
-def push_readiness(lines: list[LineResolution], products: dict[str, Product]) -> bool:
+def push_readiness(lines: list[LineResolution], state: ProductState) -> bool:
     """Grocy Push Readiness: every line is a decided Product or a
     Non-Product Line, and every Product on the receipt is either linked to
     Grocy or explicitly kept out of it."""
@@ -27,7 +27,7 @@ def push_readiness(lines: list[LineResolution], products: dict[str, Product]) ->
         if line.status in ("implicit", "ambiguous"):
             return False
         if line.status == "decided":
-            product = products.get(line.product_key)
+            product = state.product(line.product_key)
             if product is None or not product.grocy_link_decided:
                 return False
     return True
@@ -45,7 +45,7 @@ def push_receipt(receipt: Receipt, state: ProductState, grocy_store: GrocyStore,
         existing = push_state.get(line.index)
         if existing is not None and existing.status in _DONE:
             continue
-        product = state.products.get(line.product_key)
+        product = state.product(line.product_key)
         if product is None:
             continue
         if product.grocy_product_id is None:
@@ -96,7 +96,7 @@ def push_newly_ready(
             or any((r.store.name, line.name) in names for line in lines)
             or any(line.product_key in product_ids for line in lines)
         )
-        if touched and push_readiness(lines, state.products):
+        if touched and push_readiness(lines, state):
             push_receipt(r, state, grocy_store, grocy_client)
             pushed.append(r.receipt_id)
     return pushed
