@@ -1,6 +1,8 @@
 """Tests for the Web Upload HTTP endpoint (see CONTEXT.md's Web Upload)."""
 
 import json
+
+import httpx
 from datetime import datetime
 from decimal import Decimal
 
@@ -168,8 +170,9 @@ def test_static_mount_handles_missing_public_dir(tmp_path):
 
 
 class _FakeGrocyClient:
-    def __init__(self, *, connected=True, fail_product_ids=None):
+    def __init__(self, *, connected=True, fail_product_ids=None, fail_create_names=()):
         self.connected = connected
+        self._fail_create_names = set(fail_create_names)
         self.added = []
         self.created = []
         self._fail_product_ids = fail_product_ids or set()
@@ -185,6 +188,11 @@ class _FakeGrocyClient:
         return [GrocyQuantityUnit(id=3, name="Stück")]
 
     def create_product(self, name, location_id, qu_id_purchase, qu_id_stock):
+        if name in self._fail_create_names:
+            raise httpx.HTTPStatusError(
+                "400 Bad Request", request=httpx.Request("POST", "http://grocy"),
+                response=httpx.Response(400),
+            )
         self.created.append(name)
         self._next_id += 1
         return self._next_id
@@ -317,6 +325,26 @@ def test_a_boundary_that_leaves_a_product_without_purchases_is_rejected(tmp_path
     })
 
     assert res.status_code == 422
+    assert _products(tmp_path).all_products() == {}
+
+
+def test_a_split_that_grocy_rejects_halfway_saves_no_local_product(tmp_path):
+    grocy = _FakeGrocyClient(fail_create_names={"Toffifee 400 g"})
+    client, store, gs = _grocy_client_app(tmp_path, grocy_client=grocy)
+    gs.set_defaults(GrocyProductDefaults(location_id=1, quantity_unit_id=3))
+    for day, price in [(1, "0.99"), (2, "0.99"), (3, "4.79")]:
+        store.save(_receipt_with_one_item(f"t{day}", "Toffifee", price, day=day))
+
+    res = client.post("/api/mappings/splits", json={
+        "retailer": "Kaufland", "name": "Toffifee", "boundaries": ["2.50"],
+        "products": [
+            {"new_product": {"name": "Toffifee 125 g"}, "grocy": {"kind": "create"}},
+            {"new_product": {"name": "Toffifee 400 g"}, "grocy": {"kind": "create"}},
+        ],
+    })
+
+    assert res.status_code == 502
+    assert "Toffifee 125 g" in res.json()["detail"]
     assert _products(tmp_path).all_products() == {}
 
 

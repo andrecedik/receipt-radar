@@ -14,6 +14,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Literal
 
+import httpx
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -172,11 +173,11 @@ def create_app(
         if grocy_client is None:
             raise HTTPException(503, detail="Grocy not configured (set GROCY_URL and GROCY_API_KEY).")
 
-    #
     # Every decision is checked in full before anything is written, so a
-    # rejected request leaves no half-made Product behind. A new Grocy
-    # product is created next, then the decision and its links are saved,
-    # and only then are the receipts it made ready pushed.
+    # rejected request leaves no half-made Product behind. New Grocy
+    # products are created next, all of them before any local write, then
+    # the decision and its links are saved, and only then are the receipts
+    # it made ready pushed.
 
     def _check_grocy_choice(choice: _GrocyChoice | None) -> None:
         if choice is None or choice.kind == "not_in_grocy":
@@ -207,11 +208,31 @@ def create_app(
         else:
             product_store.link_grocy(product_id, grocy_id)
 
+    def _grocy_ids_for(choices: list[_ProductChoice], products: dict[str, Product]) -> list[int | None]:
+        # Grocy has no transaction: a product created before a later failure
+        # stays there, so the error names it for the user to pick on a retry.
+        ids: list[int | None] = []
+        created: list[str] = []
+        for choice in choices:
+            name = choice.new_product.name if choice.new_product else products[choice.product_id].name
+            try:
+                grocy_id = _grocy_id_for(choice.grocy, name) if choice.grocy is not None else None
+            except httpx.HTTPError as exc:
+                made = f" Already created in Grocy: {', '.join(created)}." if created else ""
+                raise HTTPException(502, detail=f"Grocy rejected the request ({exc}).{made}") from exc
+            if choice.grocy is not None and choice.grocy.kind == "create":
+                created.append(f"{choice.grocy.name or name} (id {grocy_id})")
+            ids.append(grocy_id)
+        return ids
+
+    def _apply_product_choices(choices: list[_ProductChoice], products: dict[str, Product]) -> list[str]:
+        grocy_ids = _grocy_ids_for(choices, products)
+        return [_save_product_choice(c, products, g) for c, g in zip(choices, grocy_ids)]
+
     def _apply_product_choice(choice: _ProductChoice, products: dict[str, Product]) -> str:
-        # Grocy first: if creating the Grocy product fails, no local Product
-        # has been made yet.
-        name = choice.new_product.name if choice.new_product else products[choice.product_id].name
-        grocy_id = _grocy_id_for(choice.grocy, name) if choice.grocy is not None else None
+        return _apply_product_choices([choice], products)[0]
+
+    def _save_product_choice(choice: _ProductChoice, products: dict[str, Product], grocy_id: int | None) -> str:
         if choice.new_product is not None:
             new = choice.new_product
             product = product_store.create_product(
@@ -356,7 +377,7 @@ def create_app(
             raise HTTPException(422, detail="Each Product needs at least one past purchase between its boundaries.")
 
         try:
-            product_ids = [_apply_product_choice(c, products) for c in body.products]
+            product_ids = _apply_product_choices(body.products, products)
         except ValueError as exc:
             raise HTTPException(409, detail=str(exc)) from exc
         product_store.split_name(body.retailer, body.name, product_ids=product_ids, boundaries=body.boundaries)
@@ -401,6 +422,8 @@ def create_app(
                 grocy_id = _grocy_id_for(choice, product.name)
             except ValueError as exc:
                 raise HTTPException(409, detail=str(exc)) from exc
+            except httpx.HTTPError as exc:
+                raise HTTPException(502, detail=f"Grocy rejected the request ({exc}).") from exc
             _save_grocy_link(product_id, grocy_id)
         return _after_change(product_ids={product_id})
 
