@@ -21,6 +21,14 @@ export interface LineItem {
   size_value: string | null
   size_unit: string | null
   price_verdict?: PriceVerdict
+  // Which Product the line is (see export.py's _product_fields). Only
+  // decided and implicit lines have a key; ambiguous and Non-Product Lines
+  // belong in no Product's history.
+  product_key?: string | null
+  product_name?: string | null
+  product_status?: "decided" | "implicit" | "ambiguous" | "non_product"
+  product_pack_size_value?: string | null
+  product_pack_size_unit?: string | null
 }
 
 export interface Store {

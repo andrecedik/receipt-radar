@@ -12,6 +12,7 @@ import uvicorn
 from . import export as export_mod
 from .parse import is_supported, parse_file
 from .product_migration import ensure_migrated
+from .products import ProductStore
 from .server import create_app
 from .store import ReceiptStore
 from .watch import DEFAULT_WATCH_DIR, scan_once
@@ -165,7 +166,7 @@ def web_data(
     pdfs_dir = web_dir / "public" / "pdfs"
 
     def do_export() -> None:
-        count, copied = export_mod.export_web_data(store.all(), web_dir)
+        count, copied = export_mod.export_web_data(store.all(), web_dir, ProductStore(store.data_dir).snapshot())
         typer.secho(
             f"Wrote {count} receipt(s) to {data_dir / 'receipts.json'}, copied {copied} PDF(s) to {pdfs_dir}",
             fg=typer.colors.GREEN,
@@ -197,7 +198,7 @@ def serve(
     """
     store = _store()
     fastapi_app = create_app(store, web_dir)
-    export_mod.export_web_data(store.all(), web_dir)
+    export_mod.export_web_data(store.all(), web_dir, ProductStore(store.data_dir).snapshot())
     uvicorn.run(fastapi_app, host=host, port=port)
 
 

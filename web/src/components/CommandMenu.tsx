@@ -12,7 +12,7 @@ import {
   CommandSeparator,
 } from "@/components/ui/command"
 import { fmtDateTime } from "@/lib/format"
-import { fmtMoney, itemPriceHistory, itemSlug, num, receipts } from "@/lib/receipts"
+import { fmtMoney, fmtPriceRange, itemPath, itemPriceHistory, num, receipts } from "@/lib/receipts"
 
 /** Global Cmd+K / Ctrl+K quick-jump to any receipt, item, or page. */
 export function CommandMenu() {
@@ -36,7 +36,18 @@ export function CommandMenu() {
   }
 
   const sortedReceipts = [...receipts].sort((a, b) => b.purchased_at.localeCompare(a.purchased_at))
-  const itemNames = Array.from(itemPriceHistory().keys()).sort((a, b) => a.localeCompare(b))
+  const products = Array.from(itemPriceHistory().values()).sort((a, b) => a.name.localeCompare(b.name))
+  // cmdk both searches and identifies an item by its value, so it carries
+  // the Product's name and every receipt name it was printed as -- but not
+  // the opaque key, which fuzzy-matches almost any query. Two Products with
+  // the same names get a numbered suffix to stay distinct.
+  const seen = new Map<string, number>()
+  const searchValues = products.map((p) => {
+    const base = [p.name, ...p.receiptNames.filter((n) => n !== p.name)].join(" · ")
+    const n = (seen.get(base) ?? 0) + 1
+    seen.set(base, n)
+    return n === 1 ? base : `${base} #${n}`
+  })
 
   return (
     <>
@@ -76,9 +87,13 @@ export function CommandMenu() {
             </CommandGroup>
             <CommandSeparator />
             <CommandGroup heading="Items">
-              {itemNames.map((name) => (
-                <CommandItem key={name} value={name} onSelect={() => go(`/items/${itemSlug(name)}`)}>
-                  {name}
+              {products.map((p, i) => (
+                <CommandItem key={p.key} value={searchValues[i]} onSelect={() => go(itemPath(p.key))}>
+                  <span className="flex-1">
+                    {p.name}
+                    {p.packSize && <span className="ml-2 text-muted-foreground">{p.packSize}</span>}
+                  </span>
+                  <span className="tabular-nums text-muted-foreground">{fmtPriceRange(p.priceMin, p.priceMax)}</span>
                 </CommandItem>
               ))}
             </CommandGroup>

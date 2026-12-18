@@ -10,7 +10,7 @@ runner = CliRunner()
 def test_serve_reexports_before_starting_the_server(tmp_path, monkeypatch):
     calls = []
 
-    def fake_export(receipts, web_dir):
+    def fake_export(receipts, web_dir, state=None):
         calls.append(("export", web_dir))
 
     def fake_run(fastapi_app, host, port):

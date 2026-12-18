@@ -20,6 +20,7 @@ from pathlib import Path
 
 from .models import Receipt
 from .price_integrity import compute_verdicts
+from .product_resolution import resolve_receipt
 from .products import ProductState
 from .store import ReceiptStore
 
@@ -108,6 +109,7 @@ def export_web_data(
     # stale path string (see kaufland-receipts code review finding #6).
     copied = 0
     records = []
+    state = state or ProductState()
     verdicts = compute_verdicts(receipts, state)
     for r in receipts:
         record = r.model_dump(mode="json")
@@ -121,6 +123,8 @@ def export_web_data(
         record["pdf_available"] = pdf_available
         for index, verdict in verdicts.get(r.receipt_id, {}).items():
             record["line_items"][index]["price_verdict"] = verdict.model_dump(mode="json")
+        for line in resolve_receipt(r, state):
+            record["line_items"][line.index].update(_product_fields(line, state))
         if pdf_available:
             shutil.copy2(r.source_file, pdfs_dir / f"{r.receipt_id}.pdf")
             copied += 1
@@ -128,6 +132,22 @@ def export_web_data(
 
     (data_dir / "receipts.json").write_text(json.dumps(records, indent=2), encoding="utf-8")
     return len(receipts), copied
+
+
+def _product_fields(line, state: ProductState) -> dict:
+    """Which Product a line is, for Item Price History on the site. Only
+    decided and implicit lines carry a key: an ambiguous line or a
+    Non-Product Line belongs in no Product's history."""
+    product = state.products.get(line.product_key) if line.status == "decided" else None
+    return {
+        "product_key": line.product_key if line.status in ("decided", "implicit") else None,
+        "product_name": product.name if product else (line.name if line.status == "implicit" else None),
+        "product_status": line.status,
+        "product_pack_size_value": (
+            str(product.pack_size_value) if product and product.pack_size_value is not None else None
+        ),
+        "product_pack_size_unit": product.pack_size_unit if product else None,
+    }
 
 
 def monthly_summary_markdown(receipts: list[Receipt]) -> str:

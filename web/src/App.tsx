@@ -25,7 +25,7 @@ function App() {
           <Route element={<Layout />}>
             <Route index element={<ReceiptsPage />} />
             <Route path="receipts/:id" element={<ReceiptDetailPage />} />
-            <Route path="items/:slug" element={<ItemPage />} />
+            <Route path="items/:key" element={<ItemPage />} />
             <Route path="upload" element={<UploadPage />} />
             <Route path="grocy" element={<GrocyPage />} />
             <Route path="grocy/settings" element={<GrocySettingsPage />} />

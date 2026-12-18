@@ -544,3 +544,31 @@ def test_starting_the_server_migrates_v1_mappings(tmp_path):
     from receipt_radar.products import ProductStore
     [product] = ProductStore(tmp_path / "data").all_products().values()
     assert (product.name, product.grocy_product_id) == ("Milch", 1)
+
+
+def test_the_web_export_says_which_product_each_line_is(tmp_path):
+    from receipt_radar import export as export_mod
+
+    ps = _products(tmp_path)
+    bar = ps.create_product("Milka 100 g", origin="user", pack_size_value=Decimal("100"), pack_size_unit="g")
+    maxx = ps.create_product("Milka Maxx", origin="user")
+    ps.decide_mapping("Kaufland", "Milka Haselnuss", product_ids=[bar.id, maxx.id], decided_by="user")
+    ps.decide_mapping("Kaufland", "Milka Ganznuss", product_ids=[bar.id], decided_by="user")
+    receipt = _receipt("r1", [
+        _item("Milka Ganznuss", "0.99"), _item("Milka Haselnuss", "1.99"),
+        _item("Käse"), _item("Pfandartikel", "0.25"),
+    ])
+
+    export_mod.export_web_data([receipt], tmp_path / "web", ps.snapshot())
+
+    [record] = json.loads((tmp_path / "web" / "public" / "data" / "receipts.json").read_text("utf-8"))
+    lines = record["line_items"]
+    assert {k: lines[0][k] for k in ("product_key", "product_name", "product_status")} == {
+        "product_key": bar.id, "product_name": "Milka 100 g", "product_status": "decided",
+    }
+    assert (lines[0]["product_pack_size_value"], lines[0]["product_pack_size_unit"]) == ("100", "g")
+    assert (lines[1]["product_key"], lines[1]["product_status"]) == (None, "ambiguous")
+    assert (lines[2]["product_key"], lines[2]["product_name"], lines[2]["product_status"]) == (
+        "implicit:Kaufland:Käse", "Käse", "implicit",
+    )
+    assert (lines[3]["product_key"], lines[3]["product_status"]) == (None, "non_product")

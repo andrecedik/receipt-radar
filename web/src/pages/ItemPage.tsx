@@ -3,15 +3,14 @@ import { Sparkline } from "@/components/Sparkline"
 import { Button } from "@/components/ui/button"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { fmtDate, isoDate } from "@/lib/format"
-import { effectiveUnitPrice, itemNameForSlug, itemPriceHistory, num } from "@/lib/receipts"
+import { effectiveUnitPrice, fmtPriceRange, itemPriceHistory, num } from "@/lib/receipts"
 
 export function ItemPage() {
-  const { slug } = useParams<{ slug: string }>()
-  const byName = itemPriceHistory()
-  const name = slug ? itemNameForSlug(slug) : undefined
-  const observations = name ? byName.get(name) : undefined
+  // react-router decodes the URL-encoded key from itemPath() for us
+  const { key } = useParams<{ key: string }>()
+  const product = key ? itemPriceHistory().get(key) : undefined
 
-  if (!name || !observations) {
+  if (!product) {
     return (
       <>
         <Button asChild variant="outline" size="sm" className="mb-4">
@@ -24,6 +23,7 @@ export function ItemPage() {
 
   // Chart data keeps a plain ISO date (sortable/parseable); display strings
   // are formatted separately below.
+  const { observations } = product
   const points = observations.map((o) => ({
     date: isoDate(o.receipt.purchased_at),
     price: effectiveUnitPrice(o.lineItem, o.lineItem.discountTotal),
@@ -39,8 +39,16 @@ export function ItemPage() {
       <Button asChild variant="outline" size="sm" className="mb-4">
         <Link to="/">&larr; All receipts</Link>
       </Button>
-      <h1 className="text-2xl font-bold">{name}</h1>
-      <p className="mb-1 text-muted-foreground">{points.length} observation(s)</p>
+      <h1 className="text-2xl font-bold">
+        {product.name}
+        {product.packSize && <span className="ml-2 text-base font-normal text-muted-foreground">{product.packSize}</span>}
+      </h1>
+      <p className="mb-1 text-muted-foreground">
+        {points.length} observation(s), usually {fmtPriceRange(product.priceMin, product.priceMax)}
+      </p>
+      {(product.receiptNames.length > 1 || product.receiptNames[0] !== product.name) && (
+        <p className="mb-1 text-muted-foreground">On receipts as: {product.receiptNames.join(", ")}</p>
+      )}
       {changed && (
         <p className="mb-4 text-muted-foreground">
           {delta > 0 ? "up" : "down"} from {first.price.toFixed(2)} to {last.price.toFixed(2)} EUR ({pct >= 0 ? "+" : ""}

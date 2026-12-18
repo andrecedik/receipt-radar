@@ -1,5 +1,5 @@
 import { fmtDateTime } from "@/lib/format"
-import type { LineItem, PriceVerdict, Receipt } from "@/lib/types"
+import type { LineItem, PriceVerdict, Receipt, Store } from "@/lib/types"
 
 // Fetched at runtime from public/data/receipts.json rather than imported as
 // a JS module -- an import gets inlined straight into the main bundle, so
@@ -21,14 +21,12 @@ export async function loadReceipts(): Promise<void> {
  * Re-fetches data/receipts.json and replaces `receipts`' contents in place
  * (same array reference, so every function below that closed over it stays
  * valid) -- used after a Web Upload batch finishes, since `receipts` is
- * otherwise only ever loaded once, at app boot. Also drops the itemSlugs()
- * cache, which relied on `receipts` never changing until this existed.
+ * otherwise only ever loaded once, at app boot.
  */
 export async function refreshReceipts(): Promise<void> {
   const data = await fetchReceipts()
   receipts.length = 0
   receipts.push(...data)
-  cachedItemSlugs = null
 }
 
 export function num(value: string | null): number {
@@ -53,14 +51,6 @@ export function verdictDotClass(label: string): string {
   if (label === "genuine") return "bg-match"
   if (label === "worse_than_usual") return "bg-destructive"
   return "bg-warning"
-}
-
-export function slugify(text: string): string {
-  const slug = text
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-  return slug || "item"
 }
 
 /**
@@ -105,7 +95,7 @@ export interface DisplayLineItem extends LineItem {
  * Folds each discount line (K Card XTRA Rabatt, Mengenrabatt, Artikelrabatt,
  * ...) into the product line immediately before it, then merges same-name/
  * unit-price duplicates the same way `mergeDuplicateLines` does. Mirrors
- * `attach_item_discounts` in price_integrity.py -- discount lines are
+ * `attach_item_discounts` in line_prices.py -- discount lines are
  * recognized by having no tax_class, unlike every product/refund line, and
  * are dropped from the result once folded in. Keep in sync with the Python
  * original if the recognition rule ever changes.
@@ -156,7 +146,7 @@ export function withAttachedDiscounts(lineItems: LineItem[]): DisplayLineItem[] 
 }
 
 /** Effective price per unit once the attached discount is folded in.
- * Mirrors `_effective_unit_price` in price_integrity.py. */
+ * Mirrors `effective_unit_price` in line_prices.py. */
 export function effectiveUnitPrice(item: LineItem, discountTotal: number): number {
   return (num(item.total_price) + discountTotal) / num(item.quantity)
 }
@@ -229,72 +219,79 @@ export interface ItemObservation {
   lineItem: DisplayLineItem
 }
 
+/** One Product's Item Price History: every purchase of it, under any of
+ * the receipt names it was printed as. */
+export interface ProductHistory {
+  key: string
+  name: string
+  packSize: string | null
+  receiptNames: string[]
+  observations: ItemObservation[]
+  priceMin: number
+  priceMax: number
+}
+
+/** The Product key a line counts toward, or null for a line that belongs in
+ * no history (ambiguous, Non-Product). A receipts.json written before lines
+ * carried a key falls back to the backend's implicit key for the name. */
+export function lineProductKey(li: LineItem, store: Store): string | null {
+  if (li.product_status === undefined) return `implicit:${store.name}:${li.name}`
+  return li.product_key ?? null
+}
+
+export function itemPath(key: string): string {
+  return `/items/${encodeURIComponent(key)}`
+}
+
+function packSizeLabel(li: LineItem): string | null {
+  if (!li.product_pack_size_value) return null
+  return `${Number(li.product_pack_size_value)} ${li.product_pack_size_unit ?? ""}`.trim()
+}
+
 /**
- * Uses `withAttachedDiscounts` rather than `mergeDuplicateLines` so a
- * discounted purchase's price history reflects what was actually paid, not
- * the pre-discount `unit_price` -- a receipt paying 1.99 after a K Card
- * Rabatt off a 2.49 sticker price should show up as 1.99 here, the same
- * price the receipt detail page already displays for it.
+ * Item Price History per Product. Uses `withAttachedDiscounts` rather than
+ * `mergeDuplicateLines` so a discounted purchase's price history reflects
+ * what was actually paid, not the pre-discount `unit_price` -- a receipt
+ * paying 1.99 after a K Card Rabatt off a 2.49 sticker price should show up
+ * as 1.99 here, the same price the receipt detail page already displays.
  */
-export function itemPriceHistory(): Map<string, ItemObservation[]> {
-  const byName = new Map<string, ItemObservation[]>()
+export function itemPriceHistory(): Map<string, ProductHistory> {
+  const byKey = new Map<string, ProductHistory>()
   for (const r of receipts) {
     for (const li of withAttachedDiscounts(r.line_items)) {
       if (li.unit_price === null || num(li.total_price) < 0) continue
-      const list = byName.get(li.name) ?? []
-      list.push({ receipt: r, lineItem: li })
-      byName.set(li.name, list)
+      const key = lineProductKey(li, r.store)
+      if (key === null) continue
+      const price = effectiveUnitPrice(li, li.discountTotal)
+      let entry = byKey.get(key)
+      if (!entry) {
+        entry = {
+          key,
+          name: li.product_name ?? li.name,
+          packSize: packSizeLabel(li),
+          receiptNames: [],
+          observations: [],
+          priceMin: price,
+          priceMax: price,
+        }
+        byKey.set(key, entry)
+      }
+      if (!entry.receiptNames.includes(li.name)) entry.receiptNames.push(li.name)
+      entry.observations.push({ receipt: r, lineItem: li })
+      entry.priceMin = Math.min(entry.priceMin, price)
+      entry.priceMax = Math.max(entry.priceMax, price)
     }
   }
-  for (const list of byName.values()) {
-    list.sort((a, b) => a.receipt.purchased_at.localeCompare(b.receipt.purchased_at))
+  for (const entry of byKey.values()) {
+    entry.observations.sort((a, b) => a.receipt.purchased_at.localeCompare(b.receipt.purchased_at))
+    entry.receiptNames.sort((a, b) => a.localeCompare(b))
   }
-  return byName
+  return byKey
 }
 
-let cachedItemSlugs: Map<string, string> | null = null
-
-/**
- * Deterministic name -> URL slug map for item pages, built once over every
- * name in itemPriceHistory(). Plain slugify() can collide (e.g. two names
- * differing only by punctuation or an umlaut); this appends -2, -3, ... to
- * any name whose base slug is already taken, so distinct items never share
- * a route. `receipts` only changes via loadReceipts() at boot or
- * refreshReceipts() after a Web Upload batch -- both invalidate this cache
- * (the latter explicitly resets cachedItemSlugs), so memoizing here is safe.
- */
-export function itemSlugs(): Map<string, string> {
-  if (cachedItemSlugs) return cachedItemSlugs
-  const names = Array.from(itemPriceHistory().keys()).sort((a, b) => a.localeCompare(b))
-  const map = new Map<string, string>()
-  const used = new Set<string>()
-  for (const name of names) {
-    let slug = slugify(name)
-    if (used.has(slug)) {
-      let n = 2
-      while (used.has(`${slug}-${n}`)) n++
-      slug = `${slug}-${n}`
-    }
-    used.add(slug)
-    map.set(name, slug)
-  }
-  cachedItemSlugs = map
-  return map
-}
-
-/** Slug for an item link. Falls back to plain slugify() for a name with no
- * price-history entry (e.g. a refund/discount-only line) -- that slug won't
- * resolve via itemNameForSlug either, matching today's "no price history
- * for this item" behavior rather than producing a literal "undefined". */
-export function itemSlug(name: string): string {
-  return itemSlugs().get(name) ?? slugify(name)
-}
-
-export function itemNameForSlug(slug: string): string | undefined {
-  for (const [name, s] of itemSlugs()) {
-    if (s === slug) return name
-  }
-  return undefined
+/** "0.79–0.99 EUR", or a single price when they match. */
+export function fmtPriceRange(min: number, max: number): string {
+  return min === max ? `${min.toFixed(2)} EUR` : `${min.toFixed(2)}–${max.toFixed(2)} EUR`
 }
 
 export function monthlyTotals(): { month: string; count: number; total: number }[] {

@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import {
   filterAndSortReceipts,
-  itemSlugs,
   mergeDuplicateLines,
   receipts,
   refreshReceipts,
@@ -240,30 +239,5 @@ describe("refreshReceipts", () => {
     await refreshReceipts()
 
     expect(receipts.map((r) => r.receipt_id)).toEqual(["fresh-1", "fresh-2"])
-  })
-
-  it("invalidates the itemSlugs cache so newly refreshed items get a slug", async () => {
-    receipts.push(
-      receipt({
-        receipt_id: "old",
-        line_items: [lineItem({ name: "Milch", unit_price: "1.00", total_price: "1.00" })],
-      }),
-    )
-    expect(itemSlugs().has("Kaffee")).toBe(false)
-
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue({
-        json: async () => [
-          receipt({
-            receipt_id: "new",
-            line_items: [lineItem({ name: "Kaffee", unit_price: "3.00", total_price: "3.00" })],
-          }),
-        ],
-      }),
-    )
-    await refreshReceipts()
-
-    expect(itemSlugs().has("Kaffee")).toBe(true)
   })
 })

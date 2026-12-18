@@ -60,10 +60,13 @@ receipts.push(
 
 describe("derived stats over the receipt collection", () => {
   it("itemPriceHistory sorts observations by purchase date and skips refunds/no-price lines", () => {
+    // lines without a product_key (an older receipts.json) are their own
+    // implicit Product, keyed like the backend's implicit_key()
     const history = itemPriceHistory()
-    expect(Array.from(history.keys())).toEqual(["Milch"])
-    const milch = history.get("Milch")!
-    expect(milch.map((o) => o.receipt.receipt_id)).toEqual(["a", "c"])
+    expect(Array.from(history.keys())).toEqual(["implicit:Kaufland Test:Milch"])
+    const milch = history.get("implicit:Kaufland Test:Milch")!
+    expect(milch.name).toBe("Milch")
+    expect(milch.observations.map((o) => o.receipt.receipt_id)).toEqual(["a", "c"])
   })
 
   it("monthlyTotals groups by month, newest first", () => {

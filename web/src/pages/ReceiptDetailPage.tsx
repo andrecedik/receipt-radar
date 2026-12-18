@@ -19,7 +19,8 @@ import {
   effectiveUnitPrice,
   fmtMoney,
   formatVerdict,
-  itemSlug,
+  itemPath,
+  lineProductKey,
   lineItemSum,
   num,
   receipts,
@@ -127,9 +128,13 @@ export function ReceiptDetailPage() {
             {merged.map((li, i) => (
               <TableRow key={li.name + li.unit_price + i} className={i % 2 === 1 ? "bg-muted/60" : ""}>
                 <TableCell>
-                  <Link to={`/items/${itemSlug(li.name)}`} className="text-primary hover:underline">
-                    {li.name}
-                  </Link>
+                  {lineProductKey(li, receipt.store) !== null ? (
+                    <Link to={itemPath(lineProductKey(li, receipt.store)!)} className="text-primary hover:underline">
+                      {li.name}
+                    </Link>
+                  ) : (
+                    li.name
+                  )}
                   {li.size_value !== null && (
                     <Badge variant="secondary" className="ml-2">
                       {Number(li.size_value)} {li.size_unit}
