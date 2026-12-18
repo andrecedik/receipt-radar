@@ -60,7 +60,7 @@ def compute_verdicts(
         lines = [
             (line.index, line.product_key, line.effective_unit_price)
             for line in resolve_receipt(r, state)
-            if line.status in ("decided", "implicit")
+            if line.has_product
         ]
         counted[r.receipt_id] = lines
         for _index, product_key, price in lines:

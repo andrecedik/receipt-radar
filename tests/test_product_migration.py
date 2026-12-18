@@ -11,7 +11,8 @@ from decimal import Decimal
 
 from receipt_radar.grocy_store import GrocyStore, LineItemPushState
 from receipt_radar.models import LineItem, Receipt, Store
-from receipt_radar.product_migration import ensure_migrated, flagged_names
+from receipt_radar.product_migration import ensure_migrated
+from receipt_radar.split_check import flagged_names
 from receipt_radar.products import ProductStore
 
 

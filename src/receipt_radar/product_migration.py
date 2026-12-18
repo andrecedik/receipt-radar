@@ -1,6 +1,5 @@
-"""Moving v1 Grocy mappings into Products, once, and the split check that
-flags names whose prices suggest several Products (see CONTEXT.md's
-Product, Product Mapping and Price Band terms).
+"""Moving v1 Grocy mappings into Products, once (see CONTEXT.md's Product
+and Product Mapping terms).
 
 v1 kept one Product Mapping per raw receipt name in
 ``<data_dir>/grocy/mappings.json``: a Grocy product id, or a skip. The
@@ -17,15 +16,12 @@ import fcntl
 import json
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import datetime
-from decimal import Decimal
 from pathlib import Path
 
 from .grocy_store import GrocyStore, LineItemPushState
 from .models import Receipt
 from .non_product_names import is_builtin_non_product
-from .product_resolution import resolve_receipt
-from .products import ProductState, ProductStore
+from .products import ProductStore
 
 SCHEMA_VERSION = 1
 
@@ -124,52 +120,3 @@ def _record_skipped_lines_as_unlinked(
             if index in state or li.tax_class is None or (r.store.name, li.name) not in kept_out:
                 continue
             grocy_store.set_push_state(r.receipt_id, index, LineItemPushState(status="unlinked"))
-
-
-# -- split check ------------------------------------------------------------
-
-MIN_PURCHASES = 3
-SPAN_FACTOR = 2
-
-
-@dataclass(frozen=True)
-class Purchase:
-    receipt_id: str
-    index: int
-    purchased_at: datetime
-    price: Decimal  # effective unit price, after the line's own discounts
-
-
-@dataclass(frozen=True)
-class FlaggedName:
-    retailer: str
-    name: str
-    purchases: list[Purchase]
-
-
-def purchases_by_name(receipts: list[Receipt], state: ProductState) -> dict[tuple[str, str], list[Purchase]]:
-    """Every purchase that isn't a Non-Product Line, per retailer + name,
-    oldest first."""
-    result: dict[tuple[str, str], list[Purchase]] = defaultdict(list)
-    for r in sorted(receipts, key=lambda r: r.purchased_at):
-        for line in resolve_receipt(r, state):
-            if line.status == "non_product":
-                continue
-            result[(r.store.name, line.name)].append(
-                Purchase(r.receipt_id, line.index, r.purchased_at, line.effective_unit_price)
-            )
-    return result
-
-
-def flagged_names(receipts: list[Receipt], state: ProductState) -> list[FlaggedName]:
-    """Names bought at least three times whose highest price is at least
-    twice the lowest, and that nobody has reviewed yet -- a likely sign of
-    several Products (sizes) printed under one receipt name."""
-    flagged = []
-    for (retailer, name), purchases in purchases_by_name(receipts, state).items():
-        if (retailer, name) in state.split_reviews or len(purchases) < MIN_PURCHASES:
-            continue
-        prices = [p.price for p in purchases]
-        if min(prices) > 0 and max(prices) >= SPAN_FACTOR * min(prices):
-            flagged.append(FlaggedName(retailer, name, purchases))
-    return sorted(flagged, key=lambda f: (f.retailer, f.name))

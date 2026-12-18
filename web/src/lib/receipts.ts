@@ -243,9 +243,10 @@ export function itemPath(key: string): string {
   return `/items/${encodeURIComponent(key)}`
 }
 
-function packSizeLabel(li: LineItem): string | null {
-  if (!li.product_pack_size_value) return null
-  return `${Number(li.product_pack_size_value)} ${li.product_pack_size_unit ?? ""}`.trim()
+/** "100 g", or null when a Product has no pack size. */
+export function fmtPackSize(value: string | null | undefined, unit: string | null | undefined): string | null {
+  if (!value) return null
+  return `${Number(value)} ${unit ?? ""}`.trim()
 }
 
 /**
@@ -268,7 +269,7 @@ export function itemPriceHistory(): Map<string, ProductHistory> {
         entry = {
           key,
           name: li.product_name ?? li.name,
-          packSize: packSizeLabel(li),
+          packSize: fmtPackSize(li.product_pack_size_value, li.product_pack_size_unit),
           receiptNames: [],
           observations: [],
           priceMin: price,
@@ -291,7 +292,7 @@ export function itemPriceHistory(): Map<string, ProductHistory> {
 
 /** "0.79–0.99 EUR", or a single price when they match. */
 export function fmtPriceRange(min: number, max: number): string {
-  return min === max ? `${min.toFixed(2)} EUR` : `${min.toFixed(2)}–${max.toFixed(2)} EUR`
+  return min === max ? fmtMoney(min) : `${min.toFixed(2)}–${fmtMoney(max)}`
 }
 
 export function monthlyTotals(): { month: string; count: number; total: number }[] {

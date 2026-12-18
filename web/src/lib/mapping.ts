@@ -86,8 +86,6 @@ async function send<T>(method: string, url: string, body: unknown, fallback: str
   return data as T
 }
 
-// The UI keeps a label next to an existing Grocy product for display; the
-// server only wants the id.
 function wireGrocy(choice: GrocyChoice | undefined) {
   if (!choice) return undefined
   if (choice.kind === "existing") return { kind: "existing", grocy_product_id: choice.grocy_product_id }

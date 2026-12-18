@@ -140,7 +140,7 @@ def _product_fields(line, state: ProductState) -> dict:
     Non-Product Line belongs in no Product's history."""
     product = state.products.get(line.product_key) if line.status == "decided" else None
     return {
-        "product_key": line.product_key if line.status in ("decided", "implicit") else None,
+        "product_key": line.product_key if line.has_product else None,
         "product_name": product.name if product else (line.name if line.status == "implicit" else None),
         "product_status": line.status,
         "product_pack_size_value": (

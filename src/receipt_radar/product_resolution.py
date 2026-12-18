@@ -18,6 +18,7 @@ For one line, in order:
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Literal
@@ -41,6 +42,12 @@ class LineResolution:
     candidates: tuple[str, ...] = ()  # Product ids, for an ambiguous line
     effective_unit_price: Decimal | None = None  # None for discount lines
 
+    @property
+    def has_product(self) -> bool:
+        """Whether the line counts as a purchase of one known Product, in
+        price history and Price Integrity."""
+        return self.status in ("decided", "implicit")
+
 
 def implicit_key(retailer: str, name: str) -> str:
     """The key of the Product a name stands for while nobody has decided
@@ -49,13 +56,18 @@ def implicit_key(retailer: str, name: str) -> str:
     return f"implicit:{retailer}:{name}"
 
 
+def band_index(boundaries: list[Decimal], price: Decimal) -> int:
+    """Which Price Band a price falls in, given ascending boundaries: a price
+    equal to a boundary belongs to the band above it."""
+    return bisect_right(boundaries, price)
+
+
 def _pick_by_boundaries(
     product_ids: list[str], boundaries: list[Decimal], price: Decimal
 ) -> str | None:
     if len(boundaries) != len(product_ids) - 1:
         return None
-    position = sum(1 for b in boundaries if price >= b)
-    return product_ids[position]
+    return product_ids[band_index(boundaries, price)]
 
 
 def _resolve_mapped(

@@ -32,7 +32,7 @@ import {
   type ProductSummary,
   type UndecidedName,
 } from "@/lib/mapping"
-import { fmtPriceRange } from "@/lib/receipts"
+import { fmtMoney, fmtPackSize, fmtPriceRange } from "@/lib/receipts"
 import type { GrocyProduct } from "@/lib/types"
 
 /** Shared by every row: what the page knows about Products and Grocy. */
@@ -66,7 +66,8 @@ function useAction(onDone: () => void) {
 }
 
 function productLabel(p: ProductSummary): string {
-  const pack = p.pack_size_value ? ` ${Number(p.pack_size_value)} ${p.pack_size_unit ?? ""}`.trimEnd() : ""
+  const packSize = fmtPackSize(p.pack_size_value, p.pack_size_unit)
+  const pack = packSize ? ` ${packSize}` : ""
   const range =
     p.price_min !== null && p.price_max !== null
       ? ` (${fmtPriceRange(Number(p.price_min), Number(p.price_max))})`
@@ -79,8 +80,6 @@ function grocyLabel(choice: GrocyChoice): string {
   if (choice.kind === "create") return "Grocy: create a new product"
   return "Not in Grocy"
 }
-
-// --- Grocy link ---------------------------------------------------------
 
 function GrocySearch({ onPick }: { onPick: (p: GrocyProduct) => void }) {
   const [query, setQuery] = useState("")
@@ -171,8 +170,6 @@ function GrocyField({ value, onChange }: { value: GrocyChoice | null; onChange: 
     </div>
   )
 }
-
-// --- Product choice -----------------------------------------------------
 
 interface NewProductDraft {
   name: string
@@ -327,8 +324,6 @@ function ProductChooser({
   )
 }
 
-// --- Rows ---------------------------------------------------------------
-
 function RowError({ error }: { error: string | null }) {
   return error ? <span className="text-sm text-destructive">{error}</span> : null
 }
@@ -442,7 +437,7 @@ function FlaggedRow({ item, ctx }: { item: FlaggedName; ctx: PageContext }) {
         {rows.map((row, i) => (
           <div key={row.price}>
             <div className="flex justify-between py-0.5 text-sm tabular-nums">
-              <span>{row.price.toFixed(2)} EUR</span>
+              <span>{fmtMoney(row.price)}</span>
               <span className="text-muted-foreground">&times;{row.count}</span>
             </div>
             {i < rows.length - 1 && (
@@ -451,7 +446,6 @@ function FlaggedRow({ item, ctx }: { item: FlaggedName; ctx: PageContext }) {
                 aria-label={`Divide between ${row.price.toFixed(2)} and ${rows[i + 1].price.toFixed(2)}`}
                 aria-pressed={dividers.includes(i)}
                 onClick={() => toggle(i)}
-                // a tall hit area around a thin line, so it is easy to tap
                 className="group flex h-4 w-full items-center"
               >
                 <span

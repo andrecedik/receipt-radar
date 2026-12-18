@@ -4,7 +4,7 @@ any installation, even before anyone decides them. The shared Product
 Catalog will supply these per retailer; this list is the offline fallback.
 
 Discount lines are recognized structurally anyway (no tax class, see
-price_integrity.attach_item_discounts). They are listed too, because a
+line_prices.attach_item_discounts). They are listed too, because a
 name list is what the catalog will ship.
 """
 

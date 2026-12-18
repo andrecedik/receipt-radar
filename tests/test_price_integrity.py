@@ -177,4 +177,4 @@ def test_an_ambiguous_line_gets_no_verdict_and_is_no_observation(tmp_path):
     verdicts = compute_verdicts([r1, r2, amb, r4], ps.snapshot())
 
     assert "amb" not in verdicts
-    assert verdicts["r4"][0].observation_count == 2  # r1 and r2, not the ambiguous line
+    assert verdicts["r4"][0].observation_count == 2

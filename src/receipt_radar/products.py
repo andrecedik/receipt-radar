@@ -123,7 +123,6 @@ class ProductStore:
         self._split_reviews_path = self.products_dir / "split_reviews.json"
         self._meta_path = self.products_dir / "meta.json"
 
-    # -- schema ---------------------------------------------------------------
 
     def schema_version(self) -> int:
         return _read_json(self._meta_path, {}).get("schema_version", 0)
@@ -131,7 +130,6 @@ class ProductStore:
     def set_schema_version(self, version: int) -> None:
         _write_json(self._meta_path, {"schema_version": version})
 
-    # -- reads ------------------------------------------------------------------
 
     def all_products(self) -> dict[str, Product]:
         raw = _read_json(self._products_path, [])
@@ -160,7 +158,6 @@ class ProductStore:
             split_reviews=self.all_split_reviews(),
         )
 
-    # -- writes -----------------------------------------------------------------
 
     def _save_products(self, products: dict[str, Product]) -> None:
         _write_json(self._products_path, [p.model_dump(mode="json") for p in products.values()])

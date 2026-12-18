@@ -23,8 +23,9 @@ from .grocy import create_grocy_product, push_newly_ready, push_readiness, push_
 from .grocy_client import GrocyClient
 from .grocy_store import GrocyProductDefaults, GrocyStore
 from .parse import is_supported, parse_file
-from .product_migration import ensure_migrated, flagged_names, purchases_by_name
-from .product_resolution import resolve_receipt
+from .product_migration import ensure_migrated
+from .split_check import flagged_names, purchases_by_name
+from .product_resolution import band_index, resolve_receipt
 from .products import Product, ProductState, ProductStore
 from .store import ReceiptStore
 
@@ -98,7 +99,7 @@ def _price_stats(receipts, state: ProductState) -> dict[str, tuple[Decimal, Deci
     prices: dict[str, list[Decimal]] = defaultdict(list)
     for r in receipts:
         for line in resolve_receipt(r, state):
-            if line.status in ("decided", "implicit"):
+            if line.has_product:
                 prices[line.product_key].append(line.effective_unit_price)
     return {key: (min(p), max(p), len(p)) for key, p in prices.items()}
 
@@ -171,7 +172,6 @@ def create_app(
         if grocy_client is None:
             raise HTTPException(503, detail="Grocy not configured (set GROCY_URL and GROCY_API_KEY).")
 
-    # -- Product Mapping ----------------------------------------------------
     #
     # Every decision is checked in full before anything is written, so a
     # rejected request leaves no half-made Product behind. A new Grocy
@@ -201,6 +201,12 @@ def create_app(
             return create_grocy_product(choice.name or product_name, grocy_store, grocy_client)
         return None
 
+    def _save_grocy_link(product_id: str, grocy_id: int | None) -> None:
+        if grocy_id is None:
+            product_store.mark_not_in_grocy(product_id)
+        else:
+            product_store.link_grocy(product_id, grocy_id)
+
     def _apply_product_choice(choice: _ProductChoice, products: dict[str, Product]) -> str:
         # Grocy first: if creating the Grocy product fails, no local Product
         # has been made yet.
@@ -215,10 +221,7 @@ def create_app(
         else:
             product = products[choice.product_id]
         if choice.grocy is not None:
-            if grocy_id is None:
-                product_store.mark_not_in_grocy(product.id)
-            else:
-                product_store.link_grocy(product.id, grocy_id)
+            _save_grocy_link(product.id, grocy_id)
         return product.id
 
     def _after_change(**touched) -> dict:
@@ -348,7 +351,7 @@ def create_app(
         purchases = purchases_by_name(store.all(), product_store.snapshot()).get((body.retailer, body.name), [])
         counts = [0] * len(body.products)
         for p in purchases:
-            counts[sum(1 for b in body.boundaries if p.price >= b)] += 1
+            counts[band_index(body.boundaries, p.price)] += 1
         if 0 in counts:
             raise HTTPException(422, detail="Each Product needs at least one past purchase between its boundaries.")
 
@@ -398,13 +401,9 @@ def create_app(
                 grocy_id = _grocy_id_for(choice, product.name)
             except ValueError as exc:
                 raise HTTPException(409, detail=str(exc)) from exc
-            if grocy_id is None:
-                product_store.mark_not_in_grocy(product_id)
-            else:
-                product_store.link_grocy(product_id, grocy_id)
+            _save_grocy_link(product_id, grocy_id)
         return _after_change(product_ids={product_id})
 
-    # -- Grocy ----------------------------------------------------------------
 
     @app.get("/api/grocy/pending")
     def grocy_pending() -> list[dict]:

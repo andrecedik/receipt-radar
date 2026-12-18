@@ -18,7 +18,7 @@ Notable REWE specifics, and where they differ from Kaufland:
 * A per-item discount (``GRATIS ...``, promo Rabatt) is printed *with* a tax
   letter, indented one space under its product. It is emitted with
   ``tax_class=None`` regardless, because that is how the rest of the app
-  tells a discount from a refund (see ``price_integrity.attach_item_discounts``).
+  tells a discount from a refund (see ``line_prices.attach_item_discounts``).
 * Date, time, Bon number and Markt/Kasse live on two lines near the end
   (``DD.MM.YYYY  HH:MM  Bon-Nr.:N`` / ``Markt:N  Kasse:N  Bed.:N``); the
   card slip's ``Uhrzeit`` (with seconds) is only present on card payments,

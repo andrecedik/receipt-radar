@@ -84,7 +84,7 @@ def test_a_fully_decided_receipt_is_ready_and_pushes_only_linked_lines(tmp_path)
     state = gs.get_push_state("r1")
     assert state[0].status == "pushed"
     assert state[1].status == "unlinked"
-    assert 2 not in state  # Non-Product Lines are never recorded
+    assert 2 not in state
 
 
 def test_the_receipts_quantity_is_pushed_as_the_amount(tmp_path):
@@ -113,7 +113,7 @@ def test_a_receipt_with_an_undecided_name_is_not_ready_and_pushes_nothing(tmp_pa
 
 def test_a_product_without_a_grocy_decision_holds_the_receipt_back(tmp_path):
     ps, gs = ProductStore(tmp_path), GrocyStore(data_dir=tmp_path)
-    bag = _map(ps, "Tragetasche")  # mapped, but nobody said whether it belongs in Grocy
+    bag = _map(ps, "Tragetasche")
     receipt = _receipt("r1", [_line("Tragetasche", "0.30")])
     assert _ready(receipt, ps) is False
 
@@ -163,7 +163,7 @@ def test_a_link_added_after_the_push_never_pushes_the_old_line(tmp_path):
     later = _FakeGrocyClient()
     push_newly_ready([receipt], ps.snapshot(), gs, later, product_ids={bag.id})
 
-    assert later.added == []  # Grocy never receives months-old stock
+    assert later.added == []
     assert gs.get_push_state("r1")[1].status == "unlinked"
 
 
@@ -185,7 +185,7 @@ def test_only_receipts_touched_by_the_decision_are_pushed(tmp_path):
     _map(ps, "Brot", grocy_id=2)
     milk = _map(ps, "Milch", grocy_id=1)
     r1 = _receipt("r1", [_line("Milch"), _line("Brot")])
-    r2 = _receipt("r2", [_line("Brot")])  # ready too, but untouched by this decision
+    r2 = _receipt("r2", [_line("Brot")])
 
     pushed = push_newly_ready([r1, r2], ps.snapshot(), gs, _FakeGrocyClient(), product_ids={milk.id})
 
