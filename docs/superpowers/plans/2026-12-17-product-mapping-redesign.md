@@ -92,6 +92,7 @@ Product Mapping today ties one raw receipt name to one Grocy product (`src/recei
 - Phase 4: the platform (catalog service, Installation Key issuance, submission review queue, Price Band building) in a new private repository (ADR 0004). It implements the spec from U10. Seeding the Kaufland catalog from André's migrated mappings happens there.
 - Lidl offers from the flyer PDF, using word coordinates (hub, 2026-12-16).
 - Linking an Installation Key to an account, which comes with a paid tier (SaaS/monetization session parked).
+- A setting that pushes a receipt to Grocy automatically once every Product on it is mapped and linked, even without a decision that made it ready. Until then such receipts wait on the Grocy tab for the user to push them (decided 2026-12-18).
 
 ### Outstanding Questions
 
