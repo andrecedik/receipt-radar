@@ -378,3 +378,16 @@ def test_the_cli_fetches_the_offers(tmp_path, monkeypatch):
     assert result.exit_code == 0, result.output
     assert "Fetched 1 offers for store 7930." in result.output
     assert OfferStore(store.data_dir).latest().store_number == "7930"
+
+
+def test_a_confirmation_from_the_page_waits_in_the_outbox_like_any_decision(tmp_path, monkeypatch):
+    client, _kaufland, data = _offers_app(tmp_path, monkeypatch, _wagner_receipts(), [_offer(**WAGNER)])
+    client.post("/api/offers/fetch")
+    product = ProductStore(data).create_product("Wagner Big City Pizza", origin="user")
+    ProductStore(data).decide_mapping("Kaufland", "Wagner Big City", decided_by="user", product_ids=[product.id])
+
+    client.post("/api/offers/confirmations", json={"number": "00809040", "product_keys": [product.id]})
+
+    [entry] = [e for e in Outbox(data).entries() if e.submission.kind == "offer_coverage"]
+    assert entry.submission.offer_number == "00809040"
+    assert [p.local_id for p in entry.submission.products] == [product.id]

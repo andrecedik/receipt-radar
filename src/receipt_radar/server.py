@@ -633,8 +633,7 @@ def create_app(
         unknown = [k for k in body.product_keys if k not in view.bought]
         if unknown:
             raise HTTPException(422, detail="Only Products you bought at this store can be confirmed.")
-        outbox = Outbox(store.data_dir) if platform_client is not None else None
-        confirm(offer_store, offer, body.product_keys, state, outbox=outbox)
+        confirm(offer_store, offer, body.product_keys, state, outbox=Outbox(store.data_dir))
         return _offers_payload()
 
     @app.put("/api/offers/loyalty-card")

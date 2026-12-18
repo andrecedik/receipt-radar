@@ -103,6 +103,24 @@ any discount) against the median of your own prior purchases of that item at
 that store — using only your own history, no external price database — and
 tells you whether it's a genuine reduction or a sale in name only.
 
+### Offer Check
+
+The same verdict, before you shop. The Offers page fetches this week's and
+next week's Kaufland offers for the store on your newest Kaufland receipt,
+straight from kaufland.de (never through the platform), and judges each
+offer for the Products you buy there: one verdict per Product, against the
+median of what you paid at that store. With a Kaufland Card (detected from
+the "K Card Rabatt" lines on your receipts, or set on the page) the card
+price is judged. Fetch from the page or with `receipt-radar offers fetch`.
+
+An offer is matched to your Products through the shared Product Catalog,
+or, for an offer the catalog doesn't know, by you: the page proposes
+Products whose names fit, and you confirm once which ones the offer covers.
+With `RECEIPT_RADAR_SUBMISSIONS=on`, that answer is also sent to the
+catalog (offer number and Products only). A different pack size of the
+same product is compared per unit, but only when the catalog knows both
+sizes; otherwise it is marked as not comparable.
+
 ### Total Spend Aggregation
 
 Every parsed receipt rolls up into a running spend total across every store
