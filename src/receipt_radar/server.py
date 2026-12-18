@@ -9,26 +9,104 @@ and stored.
 from __future__ import annotations
 
 import uuid
+from collections import defaultdict
+from decimal import Decimal
 from pathlib import Path
+from typing import Literal
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import export as export_mod
-from .grocy import create_product_and_map_and_push, push_receipt, resolve_mapping_and_push
+from .grocy import create_grocy_product, push_newly_ready, push_readiness, push_receipt
 from .grocy_client import GrocyClient
-from .grocy_store import GrocyProductDefaults, GrocyStore, push_readiness
+from .grocy_store import GrocyProductDefaults, GrocyStore
 from .parse import is_supported, parse_file
-from .product_migration import ensure_migrated
+from .product_migration import ensure_migrated, flagged_names, purchases_by_name
+from .product_resolution import resolve_receipt
+from .products import Product, ProductState, ProductStore
 from .store import ReceiptStore
 
 
-class _MappingResolution(BaseModel):
-    raw_name: str
+class _GrocyChoice(BaseModel):
+    """A Product's Grocy link: an existing Grocy product, a new one created
+    with Grocy Product Defaults, or explicitly kept out of Grocy."""
+    kind: Literal["existing", "create", "not_in_grocy"]
     grocy_product_id: int | None = None
-    new_product_name: str | None = None
-    skipped: bool = False
+    name: str | None = None  # name of a created Grocy product; defaults to the Product's
+
+
+class _NewProduct(BaseModel):
+    name: str
+    pack_size_value: Decimal | None = None
+    pack_size_unit: str | None = None
+    ean: str | None = None
+
+
+class _ProductChoice(BaseModel):
+    """An existing Product or a new one, with an optional Grocy link."""
+    product_id: str | None = None
+    new_product: _NewProduct | None = None
+    grocy: _GrocyChoice | None = None
+
+
+class _MappingDecision(BaseModel):
+    retailer: str
+    name: str
+    non_product: bool = False
+    product: _ProductChoice | None = None
+
+
+class _LineAnswer(BaseModel):
+    receipt_id: str
+    index: int
+    product: _ProductChoice
+
+
+class _SplitDecision(BaseModel):
+    retailer: str
+    name: str
+    confirm_single: bool = False
+    products: list[_ProductChoice] = []
+    boundaries: list[Decimal] = []
+
+
+class _ProductEdit(BaseModel):
+    name: str | None = None
+    pack_size_value: Decimal | None = None
+    pack_size_unit: str | None = None
+    ean: str | None = None
+
+
+class _GrocyLinkChange(BaseModel):
+    kind: Literal["existing", "create", "not_in_grocy", "none"]
+    grocy_product_id: int | None = None
+    name: str | None = None
+
+
+def _price_stats(receipts, state: ProductState) -> dict[str, tuple[Decimal, Decimal, int]]:
+    """Product key -> (lowest price, highest price, purchase count), over
+    every line resolved to that Product."""
+    prices: dict[str, list[Decimal]] = defaultdict(list)
+    for r in receipts:
+        for line in resolve_receipt(r, state):
+            if line.status in ("decided", "implicit"):
+                prices[line.product_key].append(line.effective_unit_price)
+    return {key: (min(p), max(p), len(p)) for key, p in prices.items()}
+
+
+def _product_summary(product: Product, stats, names=None) -> dict:
+    low, high, count = stats.get(product.id, (None, None, 0))
+    summary = {
+        **product.model_dump(mode="json"),
+        "price_min": str(low) if low is not None else None,
+        "price_max": str(high) if high is not None else None,
+        "purchases": count,
+    }
+    if names is not None:
+        summary["names"] = names
+    return summary
 
 
 def create_app(
@@ -43,6 +121,10 @@ def create_app(
     if grocy_client is None:
         grocy_client = GrocyClient.from_env()
     ensure_migrated(store.data_dir, store.all())
+    product_store = ProductStore(store.data_dir)
+
+    def _export() -> None:
+        export_mod.export_web_data(store.all(), web_dir, product_store.snapshot())
 
     @app.get("/api/health")
     def health() -> dict[str, str]:
@@ -69,7 +151,7 @@ def create_app(
         if not store.save(receipt):
             return {"status": "duplicate", "receipt_id": receipt.receipt_id}
 
-        export_mod.export_web_data(store.all(), web_dir)
+        _export()
 
         return {
             "status": "added",
@@ -82,30 +164,260 @@ def create_app(
         if grocy_client is None:
             raise HTTPException(503, detail="Grocy not configured (set GROCY_URL and GROCY_API_KEY).")
 
+    # -- Product Mapping ----------------------------------------------------
+    #
+    # Every decision is checked in full before anything is written, so a
+    # rejected request leaves no half-made Product behind. A new Grocy
+    # product is created next, then the decision and its links are saved,
+    # and only then are the receipts it made ready pushed.
+
+    def _check_grocy_choice(choice: _GrocyChoice | None) -> None:
+        if choice is None or choice.kind == "not_in_grocy":
+            return
+        _require_grocy()
+        if choice.kind == "existing" and choice.grocy_product_id is None:
+            raise HTTPException(422, detail="Choose a Grocy product.")
+        if choice.kind == "create" and grocy_store.get_defaults() is None:
+            raise HTTPException(409, detail="Grocy Product Defaults are not configured yet.")
+
+    def _check_product_choice(choice: _ProductChoice, products: dict[str, Product]) -> None:
+        if (choice.product_id is None) == (choice.new_product is None):
+            raise HTTPException(422, detail="Choose an existing Product or describe a new one.")
+        if choice.product_id is not None and choice.product_id not in products:
+            raise HTTPException(404, detail="Product not found.")
+        _check_grocy_choice(choice.grocy)
+
+    def _grocy_id_for(choice: _GrocyChoice, product_name: str) -> int | None:
+        if choice.kind == "existing":
+            return choice.grocy_product_id
+        if choice.kind == "create":
+            return create_grocy_product(choice.name or product_name, grocy_store, grocy_client)
+        return None
+
+    def _apply_product_choice(choice: _ProductChoice, products: dict[str, Product]) -> str:
+        # Grocy first: if creating the Grocy product fails, no local Product
+        # has been made yet.
+        name = choice.new_product.name if choice.new_product else products[choice.product_id].name
+        grocy_id = _grocy_id_for(choice.grocy, name) if choice.grocy is not None else None
+        if choice.new_product is not None:
+            new = choice.new_product
+            product = product_store.create_product(
+                new.name, origin="user", pack_size_value=new.pack_size_value,
+                pack_size_unit=new.pack_size_unit, ean=new.ean,
+            )
+        else:
+            product = products[choice.product_id]
+        if choice.grocy is not None:
+            if grocy_id is None:
+                product_store.mark_not_in_grocy(product.id)
+            else:
+                product_store.link_grocy(product.id, grocy_id)
+        return product.id
+
+    def _after_change(**touched) -> dict:
+        pushed: list[str] = []
+        if grocy_client is not None:
+            pushed = push_newly_ready(
+                store.all(), product_store.snapshot(), grocy_store, grocy_client, **touched,
+            )
+        _export()
+        return {"pushed_receipt_ids": pushed}
+
+    def _require_retailer(retailer: str) -> None:
+        if not any(r.store.name == retailer for r in store.all()):
+            raise HTTPException(422, detail=f"No receipts from {retailer}.")
+
+    @app.get("/api/mappings/pending")
+    def mappings_pending() -> dict:
+        receipts = store.all()
+        state = product_store.snapshot()
+        stats = _price_stats(receipts, state)
+        flagged = flagged_names(receipts, state)
+        flagged_keys = {(f.retailer, f.name) for f in flagged}
+
+        ambiguous = []
+        undecided: dict[tuple[str, str], dict] = {}
+        grocy_undecided: dict[str, Product] = {}
+        for r in receipts:
+            pushed = bool(grocy_store.get_push_state(r.receipt_id))
+            for line in resolve_receipt(r, state):
+                key = (r.store.name, line.name)
+                if line.status == "ambiguous":
+                    ambiguous.append({
+                        "receipt_id": r.receipt_id, "index": line.index, "retailer": r.store.name,
+                        "name": line.name, "price": str(line.effective_unit_price),
+                        "purchased_at": r.purchased_at.isoformat(),
+                        "candidates": [
+                            _product_summary(state.products[pid], stats)
+                            for pid in line.candidates if pid in state.products
+                        ],
+                    })
+                elif line.status == "implicit" and not pushed and key not in flagged_keys:
+                    entry = undecided.setdefault(key, {
+                        "retailer": r.store.name, "name": line.name, "purchases": 0,
+                    })
+                    entry["purchases"] += 1
+                    entry["last_price"] = str(line.effective_unit_price)
+                elif line.status == "decided" and grocy_client is not None and not pushed:
+                    product = state.products.get(line.product_key)
+                    if product is not None and not product.grocy_link_decided:
+                        grocy_undecided[product.id] = product
+
+        undecided_list = sorted(undecided.values(), key=lambda u: (-u["purchases"], u["name"]))
+        return {
+            "ambiguous": ambiguous,
+            "flagged": [
+                {
+                    "retailer": f.retailer, "name": f.name,
+                    "product_ids": (
+                        state.mappings[(f.retailer, f.name)].product_ids
+                        if (f.retailer, f.name) in state.mappings else []
+                    ),
+                    "purchases": [
+                        {"receipt_id": p.receipt_id, "index": p.index,
+                         "purchased_at": p.purchased_at.isoformat(), "price": str(p.price)}
+                        for p in f.purchases
+                    ],
+                }
+                for f in flagged
+            ],
+            "undecided": undecided_list,
+            "grocy_undecided": [_product_summary(p, stats) for p in grocy_undecided.values()],
+            "count": len(ambiguous) + len(flagged) + len(undecided_list) + len(grocy_undecided),
+        }
+
+    @app.post("/api/mappings")
+    def decide_mapping(body: _MappingDecision) -> dict:
+        _require_retailer(body.retailer)
+        products = product_store.all_products()
+        if body.non_product == (body.product is not None):
+            raise HTTPException(422, detail="Choose a Product or mark the name as a Non-Product Line.")
+        if body.product is not None:
+            _check_product_choice(body.product, products)
+        try:
+            if body.non_product:
+                product_store.decide_mapping(body.retailer, body.name, non_product=True, decided_by="user")
+            else:
+                product_id = _apply_product_choice(body.product, products)
+                product_store.decide_mapping(
+                    body.retailer, body.name, product_ids=[product_id], decided_by="user",
+                )
+        except ValueError as exc:
+            raise HTTPException(409, detail=str(exc)) from exc
+        return _after_change(names={(body.retailer, body.name)})
+
+    @app.post("/api/mappings/lines")
+    def answer_line(body: _LineAnswer) -> dict:
+        if not store.has(body.receipt_id):
+            raise HTTPException(404, detail="Receipt not found.")
+        receipt = store.load(body.receipt_id)
+        if not 0 <= body.index < len(receipt.line_items) or receipt.line_items[body.index].tax_class is None:
+            raise HTTPException(422, detail="No product line at that position.")
+        products = product_store.all_products()
+        _check_product_choice(body.product, products)
+        try:
+            product_id = _apply_product_choice(body.product, products)
+        except ValueError as exc:
+            raise HTTPException(409, detail=str(exc)) from exc
+        product_store.assign_line(
+            body.receipt_id, body.index, name=receipt.line_items[body.index].name, product_id=product_id,
+        )
+        return _after_change(receipt_ids={body.receipt_id})
+
+    @app.post("/api/mappings/splits")
+    def split_name(body: _SplitDecision) -> dict:
+        _require_retailer(body.retailer)
+        if body.confirm_single:
+            product_store.confirm_single(body.retailer, body.name)
+            return _after_change(names={(body.retailer, body.name)})
+
+        if len(body.products) < 2 or len(body.boundaries) != len(body.products) - 1:
+            raise HTTPException(422, detail="A split needs two or more Products and one boundary between each pair.")
+        if any(a >= b for a, b in zip(body.boundaries, body.boundaries[1:])):
+            raise HTTPException(422, detail="Boundaries must go from low to high.")
+        products = product_store.all_products()
+        for choice in body.products:
+            _check_product_choice(choice, products)
+        purchases = purchases_by_name(store.all(), product_store.snapshot()).get((body.retailer, body.name), [])
+        counts = [0] * len(body.products)
+        for p in purchases:
+            counts[sum(1 for b in body.boundaries if p.price >= b)] += 1
+        if 0 in counts:
+            raise HTTPException(422, detail="Each Product needs at least one past purchase between its boundaries.")
+
+        try:
+            product_ids = [_apply_product_choice(c, products) for c in body.products]
+        except ValueError as exc:
+            raise HTTPException(409, detail=str(exc)) from exc
+        product_store.split_name(body.retailer, body.name, product_ids=product_ids, boundaries=body.boundaries)
+        return _after_change(names={(body.retailer, body.name)})
+
+    @app.get("/api/products")
+    def list_products() -> list[dict]:
+        state = product_store.snapshot()
+        stats = _price_stats(store.all(), state)
+        names: dict[str, list[dict]] = defaultdict(list)
+        for m in state.mappings.values():
+            for pid in m.product_ids:
+                names[pid].append({"retailer": m.retailer, "name": m.name})
+        return [
+            _product_summary(p, stats, names=names[p.id])
+            for p in sorted(state.products.values(), key=lambda p: p.name.lower())
+        ]
+
+    def _require_product(product_id: str) -> Product:
+        product = product_store.get_product(product_id)
+        if product is None:
+            raise HTTPException(404, detail="Product not found.")
+        return product
+
+    @app.put("/api/products/{product_id}")
+    def edit_product(product_id: str, body: _ProductEdit) -> dict:
+        _require_product(product_id)
+        product = product_store.update_product(product_id, **body.model_dump(exclude_unset=True))
+        _export()
+        return product.model_dump(mode="json")
+
+    @app.put("/api/products/{product_id}/grocy-link")
+    def change_grocy_link(product_id: str, body: _GrocyLinkChange) -> dict:
+        _require_grocy()
+        product = _require_product(product_id)
+        if body.kind == "none":
+            product_store.clear_grocy_link(product_id)
+        else:
+            choice = _GrocyChoice(kind=body.kind, grocy_product_id=body.grocy_product_id, name=body.name)
+            _check_grocy_choice(choice)
+            try:
+                grocy_id = _grocy_id_for(choice, product.name)
+            except ValueError as exc:
+                raise HTTPException(409, detail=str(exc)) from exc
+            if grocy_id is None:
+                product_store.mark_not_in_grocy(product_id)
+            else:
+                product_store.link_grocy(product_id, grocy_id)
+        return _after_change(product_ids={product_id})
+
+    # -- Grocy ----------------------------------------------------------------
+
     @app.get("/api/grocy/pending")
     def grocy_pending() -> list[dict]:
-        mappings = grocy_store.all_mappings()
+        """Receipts with failed Grocy Push Attempts, for the retry view.
+        Undecided names are the Mapping page's business."""
         result = []
         for r in store.all():
             push_state = grocy_store.get_push_state(r.receipt_id)
-            unresolved = [
-                {"index": i, "name": li.name}
-                for i, li in enumerate(r.line_items)
-                if li.name not in mappings
-            ]
             failed = [
                 {"index": i, "name": r.line_items[i].name, "error": s.error}
                 for i, s in push_state.items()
                 if s.status == "failed"
             ]
-            if unresolved or failed:
+            if failed:
                 result.append({
                     "receipt_id": r.receipt_id,
                     "purchased_at": r.purchased_at.isoformat(),
                     "store_name": r.store.name,
                     "total": str(r.total),
                     "currency": r.currency,
-                    "unresolved": unresolved,
                     "failed": failed,
                 })
         return result
@@ -115,33 +427,16 @@ def create_app(
         _require_grocy()
         return [p.model_dump() for p in grocy_client.search_products(q)]
 
-    @app.post("/api/grocy/mappings")
-    def grocy_resolve_mapping(body: _MappingResolution) -> dict:
-        _require_grocy()
-        receipts = store.all()
-        if body.new_product_name:
-            try:
-                pushed = create_product_and_map_and_push(
-                    body.raw_name, body.new_product_name, receipts, grocy_store, grocy_client,
-                )
-            except ValueError as exc:
-                raise HTTPException(409, detail=str(exc)) from exc
-        else:
-            pushed = resolve_mapping_and_push(
-                body.raw_name, receipts, grocy_store, grocy_client,
-                grocy_product_id=body.grocy_product_id, skipped=body.skipped,
-            )
-        return {"pushed_receipt_ids": pushed}
-
     @app.post("/api/grocy/receipts/{receipt_id}/retry")
     def grocy_retry(receipt_id: str) -> dict:
         _require_grocy()
         if not store.has(receipt_id):
             raise HTTPException(404, detail="Receipt not found.")
         receipt = store.load(receipt_id)
-        if not push_readiness(receipt, grocy_store.all_mappings()):
+        state = product_store.snapshot()
+        if not push_readiness(resolve_receipt(receipt, state), state.products):
             raise HTTPException(409, detail="Receipt is not fully mapped yet.")
-        all_ok = push_receipt(receipt, grocy_store, grocy_client)
+        all_ok = push_receipt(receipt, state, grocy_store, grocy_client)
         return {"all_pushed": all_ok}
 
     @app.get("/api/grocy/settings")

@@ -1,100 +1,116 @@
-"""Grocy Stock Push orchestration -- combines grocy_store.py's local state
-with grocy_client.py's API calls (see CONTEXT.md's Grocy Stock Push, Grocy
-Push Readiness, and Grocy Push Attempt terms, and
-docs/superpowers/specs/2026-08-27-grocy-stock-push-design.md).
+"""Grocy Stock Push orchestration -- combines the line resolver, the
+Products' Grocy links, grocy_store.py's push state and grocy_client.py's
+API calls (see CONTEXT.md's Grocy Stock Push, Grocy Push Readiness and
+Grocy Push Attempt terms).
 """
 
 from __future__ import annotations
 
 from datetime import datetime
 
-from .grocy_store import GrocyStore, LineItemPushState, push_readiness
+from .grocy_store import GrocyStore, LineItemPushState
 from .models import Receipt
+from .product_resolution import LineResolution, resolve_receipt
+from .products import Product, ProductState
+
+# Push-state outcomes that end a line's push for good. "unlinked" marks a
+# line whose Product had no Grocy link when its receipt was pushed: a link
+# added later must not send that old purchase to Grocy.
+_DONE = {"pushed", "unlinked"}
 
 
-def push_receipt(receipt: Receipt, grocy_store: GrocyStore, grocy_client) -> bool:
-    """Attempts every line item that isn't already a successful Grocy Push
-    Attempt -- safe to call repeatedly (a retry) without double-pushing
-    stock for items that already succeeded. Skipped mappings are never
-    pushed and never recorded as a push attempt. Returns True iff every
-    mapped, non-skipped item ends up "pushed"."""
-    mappings = grocy_store.all_mappings()
+def push_readiness(lines: list[LineResolution], products: dict[str, Product]) -> bool:
+    """Grocy Push Readiness: every line is a decided Product or a
+    Non-Product Line, and every Product on the receipt is either linked to
+    Grocy or explicitly kept out of it."""
+    for line in lines:
+        if line.status in ("implicit", "ambiguous"):
+            return False
+        if line.status == "decided":
+            product = products.get(line.product_key)
+            if product is None or not product.grocy_link_decided:
+                return False
+    return True
+
+
+def push_receipt(receipt: Receipt, state: ProductState, grocy_store: GrocyStore, grocy_client) -> bool:
+    """Attempts every Product line that isn't done yet -- safe to call
+    repeatedly (a retry) without double-pushing stock. Non-Product Lines
+    are never pushed and never recorded. Returns True iff no line failed."""
     push_state = grocy_store.get_push_state(receipt.receipt_id)
     all_ok = True
-    for index, li in enumerate(receipt.line_items):
-        mapping = mappings.get(li.name)
-        if mapping is None or mapping.skipped:
+    for line in resolve_receipt(receipt, state):
+        if line.status != "decided":
             continue
-        existing = push_state.get(index)
-        if existing is not None and existing.status == "pushed":
+        existing = push_state.get(line.index)
+        if existing is not None and existing.status in _DONE:
             continue
+        product = state.products.get(line.product_key)
+        if product is None:
+            continue
+        if product.grocy_product_id is None:
+            grocy_store.set_push_state(receipt.receipt_id, line.index, LineItemPushState(status="unlinked"))
+            continue
+        item = receipt.line_items[line.index]
         try:
             grocy_client.add_stock(
-                product_id=mapping.grocy_product_id,
-                amount=li.quantity,
-                price=li.total_price / li.quantity,
+                product_id=product.grocy_product_id,
+                amount=item.quantity,
+                price=item.total_price / item.quantity,
                 purchased_date=receipt.purchased_at.date().isoformat(),
             )
             grocy_store.set_push_state(
-                receipt.receipt_id, index,
+                receipt.receipt_id, line.index,
                 LineItemPushState(status="pushed", pushed_at=datetime.now()),
             )
         except Exception as exc:
             grocy_store.set_push_state(
-                receipt.receipt_id, index,
+                receipt.receipt_id, line.index,
                 LineItemPushState(status="failed", error=str(exc)),
             )
             all_ok = False
     return all_ok
 
 
-def resolve_mapping_and_push(
-    raw_name: str,
+def push_newly_ready(
     receipts: list[Receipt],
+    state: ProductState,
     grocy_store: GrocyStore,
     grocy_client,
     *,
-    grocy_product_id: int | None,
-    skipped: bool = False,
+    names: set[tuple[str, str]] = frozenset(),
+    product_ids: set[str] = frozenset(),
+    receipt_ids: set[str] = frozenset(),
 ) -> list[str]:
-    """Resolves raw_name once, then pushes every receipt containing it that
-    has just reached Grocy Push Readiness as a result -- Product Mapping is
-    global, so more than one pending receipt can become ready from a single
-    resolution. Returns the ids of receipts a push was attempted for
-    (whether it fully succeeded or not -- see GrocyStore.get_push_state for
-    per-item outcome)."""
-    grocy_store.resolve_mapping(raw_name, grocy_product_id=grocy_product_id, skipped=skipped)
-    mappings = grocy_store.all_mappings()
-    pushed_receipt_ids = []
+    """Called after a mapping, line answer or Grocy-link change: pushes
+    every receipt that change touches -- one carrying a changed (retailer,
+    name), a line of a changed Product, or a changed receipt -- once it is
+    ready. A decision is global, so several receipts can become ready at
+    once. Returns the ids of receipts a push was attempted for (see
+    GrocyStore.get_push_state for per-line outcomes)."""
+    pushed = []
     for r in receipts:
-        if not any(li.name == raw_name for li in r.line_items):
-            continue
-        if not push_readiness(r, mappings):
-            continue
-        push_receipt(r, grocy_store, grocy_client)
-        pushed_receipt_ids.append(r.receipt_id)
-    return pushed_receipt_ids
+        lines = resolve_receipt(r, state)
+        touched = (
+            r.receipt_id in receipt_ids
+            or any((r.store.name, line.name) in names for line in lines)
+            or any(line.product_key in product_ids for line in lines)
+        )
+        if touched and push_readiness(lines, state.products):
+            push_receipt(r, state, grocy_store, grocy_client)
+            pushed.append(r.receipt_id)
+    return pushed
 
 
-def create_product_and_map_and_push(
-    raw_name: str,
-    new_product_name: str,
-    receipts: list[Receipt],
-    grocy_store: GrocyStore,
-    grocy_client,
-) -> list[str]:
-    """The picker's "create new" path: creates the product in Grocy using
-    Grocy Product Defaults, then behaves exactly like
-    resolve_mapping_and_push with the newly created product id."""
+def create_grocy_product(name: str, grocy_store: GrocyStore, grocy_client) -> int:
+    """Creates a product in Grocy with the Grocy Product Defaults and
+    returns its id."""
     defaults = grocy_store.get_defaults()
     if defaults is None:
         raise ValueError("Grocy Product Defaults are not configured yet.")
-    product_id = grocy_client.create_product(
-        name=new_product_name,
+    return grocy_client.create_product(
+        name=name,
         location_id=defaults.location_id,
         qu_id_purchase=defaults.quantity_unit_id,
         qu_id_stock=defaults.quantity_unit_id,
-    )
-    return resolve_mapping_and_push(
-        raw_name, receipts, grocy_store, grocy_client, grocy_product_id=product_id,
     )

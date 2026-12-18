@@ -20,6 +20,7 @@ from pathlib import Path
 
 from .models import Receipt
 from .price_integrity import compute_verdicts
+from .products import ProductState
 from .store import ReceiptStore
 
 
@@ -84,7 +85,9 @@ def append_price_history(receipts: list[Receipt], path: Path) -> int:
     return rows
 
 
-def export_web_data(receipts: list[Receipt], web_dir: Path) -> tuple[int, int]:
+def export_web_data(
+    receipts: list[Receipt], web_dir: Path, state: ProductState | None = None
+) -> tuple[int, int]:
     """Write receipts.json + copy source PDFs for the shadcn/React site (web/).
 
     receipts.json lives under public/, not src/, so the built app fetches it
@@ -105,7 +108,7 @@ def export_web_data(receipts: list[Receipt], web_dir: Path) -> tuple[int, int]:
     # stale path string (see kaufland-receipts code review finding #6).
     copied = 0
     records = []
-    verdicts = compute_verdicts(receipts)
+    verdicts = compute_verdicts(receipts, state)
     for r in receipts:
         record = r.model_dump(mode="json")
         # Only PDFs are served back as the original: a screenshot source has

@@ -5,13 +5,18 @@ GrocyClient -- never the real one, never a live Grocy instance."""
 from datetime import datetime
 from decimal import Decimal
 
+import pytest
+
 from receipt_radar.grocy import (
-    create_product_and_map_and_push,
+    create_grocy_product,
+    push_newly_ready,
+    push_readiness,
     push_receipt,
-    resolve_mapping_and_push,
 )
 from receipt_radar.grocy_store import GrocyProductDefaults, GrocyStore
 from receipt_radar.models import LineItem, Receipt, Store
+from receipt_radar.product_resolution import resolve_receipt
+from receipt_radar.products import ProductStore
 
 
 class _FakeGrocyClient:
@@ -40,7 +45,7 @@ class _FakeGrocyClient:
 
 def _line(name, total_price="2.00", quantity="1") -> LineItem:
     return LineItem(
-        name=name, quantity=Decimal(quantity), unit_price=Decimal(total_price),
+        name=name, quantity=Decimal(quantity), unit_price=Decimal(total_price) / Decimal(quantity),
         total_price=Decimal(total_price), tax_class="A",
     )
 
@@ -53,33 +58,41 @@ def _receipt(rid, line_items) -> Receipt:
     )
 
 
-def test_push_receipt_pushes_every_mapped_item(tmp_path):
-    gs = GrocyStore(data_dir=tmp_path)
-    gs.resolve_mapping("Milch", grocy_product_id=1)
-    gs.resolve_mapping("Brot", grocy_product_id=2)
-    receipt = _receipt("r1", [_line("Milch", total_price="2.00"), _line("Brot", total_price="1.50")])
+def _map(ps: ProductStore, name: str, *, grocy_id: int | None = None, not_in_grocy=False):
+    product = ps.create_product(name, origin="user", grocy_product_id=grocy_id, not_in_grocy=not_in_grocy)
+    ps.decide_mapping("Kaufland", name, product_ids=[product.id], decided_by="user")
+    return product
+
+
+def _ready(receipt, ps):
+    state = ps.snapshot()
+    return push_readiness(resolve_receipt(receipt, state), state.products)
+
+
+def test_a_fully_decided_receipt_is_ready_and_pushes_only_linked_lines(tmp_path):
+    ps, gs = ProductStore(tmp_path), GrocyStore(data_dir=tmp_path)
+    _map(ps, "Milch", grocy_id=1)
+    _map(ps, "Tragetasche", not_in_grocy=True)
+    receipt = _receipt("r1", [_line("Milch"), _line("Tragetasche", "0.30"), _line("Pfandartikel", "0.25")])
     client = _FakeGrocyClient()
 
-    ok = push_receipt(receipt, gs, client)
+    assert _ready(receipt, ps) is True
+    ok = push_receipt(receipt, ps.snapshot(), gs, client)
 
     assert ok is True
-    # both lines have quantity=1 (the _line() default), so amount == price
-    # numerically here -- see the dedicated quantity-vs-price test below for
-    # a case where they're forced to differ, catching an amount/price swap.
-    assert (1, Decimal("1"), Decimal("2.00"), "2026-08-27") in client.added
-    assert (2, Decimal("1"), Decimal("1.50"), "2026-08-27") in client.added
+    assert client.added == [(1, Decimal("1"), Decimal("2.00"), "2026-08-27")]
     state = gs.get_push_state("r1")
     assert state[0].status == "pushed"
-    assert state[1].status == "pushed"
+    assert state[1].status == "unlinked"
+    assert 2 not in state  # Non-Product Lines are never recorded
 
 
-def test_push_receipt_pushes_the_receipts_quantity_as_the_amount(tmp_path):
-    gs = GrocyStore(data_dir=tmp_path)
-    gs.resolve_mapping("Milch", grocy_product_id=1)
-    receipt = _receipt("r1", [_line("Milch", total_price="3.00", quantity="2")])
+def test_the_receipts_quantity_is_pushed_as_the_amount(tmp_path):
+    ps, gs = ProductStore(tmp_path), GrocyStore(data_dir=tmp_path)
+    _map(ps, "Milch", grocy_id=1)
     client = _FakeGrocyClient()
 
-    push_receipt(receipt, gs, client)
+    push_receipt(_receipt("r1", [_line("Milch", total_price="3.00", quantity="2")]), ps.snapshot(), gs, client)
 
     # amount is the raw receipt quantity (2); price is per-unit (3.00 / 2 =
     # 1.50) -- these must never be swapped (see CONTEXT.md: no unit
@@ -87,87 +100,128 @@ def test_push_receipt_pushes_the_receipts_quantity_as_the_amount(tmp_path):
     assert client.added == [(1, Decimal("2"), Decimal("1.50"), "2026-08-27")]
 
 
-def test_push_receipt_skips_skipped_items(tmp_path):
-    gs = GrocyStore(data_dir=tmp_path)
-    gs.resolve_mapping("K Card XTRA Rabatt", grocy_product_id=None, skipped=True)
-    receipt = _receipt("r1", [_line("K Card XTRA Rabatt", total_price="-0.30")])
-    client = _FakeGrocyClient()
-
-    ok = push_receipt(receipt, gs, client)
-
-    assert ok is True
-    assert client.added == []
-    assert gs.get_push_state("r1") == {}
-
-
-def test_push_receipt_records_failure_and_does_not_double_push_on_retry(tmp_path):
-    gs = GrocyStore(data_dir=tmp_path)
-    gs.resolve_mapping("Milch", grocy_product_id=1)
-    gs.resolve_mapping("Brot", grocy_product_id=2)
-    receipt = _receipt("r1", [_line("Milch"), _line("Brot")])
-    client = _FakeGrocyClient(fail_product_ids={2})
-
-    first = push_receipt(receipt, gs, client)
-    assert first is False
-    assert gs.get_push_state("r1")[0].status == "pushed"
-    assert gs.get_push_state("r1")[1].status == "failed"
-
-    client.added.clear()  # simulate Grocy now being reachable again
-    second_client = _FakeGrocyClient()
-    second = push_receipt(receipt, gs, second_client)
-
-    assert second is True
-    # only the previously-failed item (Brot, index 1) is retried -- Milch
-    # (index 0) already succeeded and must not be pushed twice. Both lines
-    # have quantity=1 (the _line() default), so amount == price == 2.00.
-    assert second_client.added == [(2, Decimal("1"), Decimal("2.00"), "2026-08-27")]
-
-
-def test_resolve_mapping_and_push_pushes_the_single_ready_receipt(tmp_path):
-    gs = GrocyStore(data_dir=tmp_path)
-    receipt = _receipt("r1", [_line("Milch")])
-    client = _FakeGrocyClient()
-
-    pushed = resolve_mapping_and_push("Milch", [receipt], gs, client, grocy_product_id=1)
-
-    assert pushed == ["r1"]
-    assert client.added == [(1, Decimal("1"), Decimal("2.00"), "2026-08-27")]
-
-
-def test_resolve_mapping_and_push_pushes_every_receipt_that_becomes_ready(tmp_path):
-    gs = GrocyStore(data_dir=tmp_path)
-    gs.resolve_mapping("Brot", grocy_product_id=2)  # already resolved on both receipts
-    r1 = _receipt("r1", [_line("Milch"), _line("Brot")])
-    r2 = _receipt("r2", [_line("Milch")])
-    r3 = _receipt("r3", [_line("Milch"), _line("Käse")])  # Käse still unresolved -- not ready
-    client = _FakeGrocyClient()
-
-    pushed = resolve_mapping_and_push("Milch", [r1, r2, r3], gs, client, grocy_product_id=1)
-
-    assert set(pushed) == {"r1", "r2"}
-
-
-def test_resolve_mapping_and_push_does_not_push_a_receipt_still_missing_other_mappings(tmp_path):
-    gs = GrocyStore(data_dir=tmp_path)
+def test_a_receipt_with_an_undecided_name_is_not_ready_and_pushes_nothing(tmp_path):
+    ps, gs = ProductStore(tmp_path), GrocyStore(data_dir=tmp_path)
+    _map(ps, "Milch", grocy_id=1)
     receipt = _receipt("r1", [_line("Milch"), _line("Käse")])
     client = _FakeGrocyClient()
 
-    pushed = resolve_mapping_and_push("Milch", [receipt], gs, client, grocy_product_id=1)
-
-    assert pushed == []
+    assert _ready(receipt, ps) is False
+    assert push_newly_ready([receipt], ps.snapshot(), gs, client, names={("Kaufland", "Milch")}) == []
     assert client.added == []
 
 
-def test_create_product_and_map_and_push_uses_defaults(tmp_path):
-    gs = GrocyStore(data_dir=tmp_path)
-    gs.set_defaults(GrocyProductDefaults(location_id=1, quantity_unit_id=3))
+def test_a_product_without_a_grocy_decision_holds_the_receipt_back(tmp_path):
+    ps, gs = ProductStore(tmp_path), GrocyStore(data_dir=tmp_path)
+    bag = _map(ps, "Tragetasche")  # mapped, but nobody said whether it belongs in Grocy
+    receipt = _receipt("r1", [_line("Tragetasche", "0.30")])
+    assert _ready(receipt, ps) is False
+
+    ps.mark_not_in_grocy(bag.id)
+    pushed = push_newly_ready([receipt], ps.snapshot(), gs, _FakeGrocyClient(), product_ids={bag.id})
+
+    assert pushed == ["r1"]
+    assert gs.get_push_state("r1")[0].status == "unlinked"
+
+
+def test_an_assigned_ambiguous_line_pushes_to_the_assigned_products_grocy_product(tmp_path):
+    ps, gs = ProductStore(tmp_path), GrocyStore(data_dir=tmp_path)
+    bar = ps.create_product("Milka 100 g", origin="user", grocy_product_id=10)
+    maxx = ps.create_product("Milka Maxx", origin="user", grocy_product_id=11)
+    ps.decide_mapping("Kaufland", "Milka Haselnuss", product_ids=[bar.id, maxx.id], decided_by="user")
+    receipt = _receipt("r1", [_line("Milka Haselnuss", "1.99")])
+    client = _FakeGrocyClient()
+    assert _ready(receipt, ps) is False
+
+    ps.assign_line("r1", 0, name="Milka Haselnuss", product_id=maxx.id)
+    pushed = push_newly_ready([receipt], ps.snapshot(), gs, client, receipt_ids={"r1"})
+
+    assert pushed == ["r1"]
+    assert [a[0] for a in client.added] == [11]
+
+
+def test_two_products_on_one_grocy_product_push_two_entries_to_it(tmp_path):
+    ps, gs = ProductStore(tmp_path), GrocyStore(data_dir=tmp_path)
+    _map(ps, "Toffifee 125g", grocy_id=7)
+    _map(ps, "Toffifee 400g", grocy_id=7)
+    client = _FakeGrocyClient()
+
+    push_receipt(_receipt("r1", [_line("Toffifee 125g", "1.49"), _line("Toffifee 400g", "4.79")]),
+                 ps.snapshot(), gs, client)
+
+    assert [a[0] for a in client.added] == [7, 7]
+
+
+def test_a_link_added_after_the_push_never_pushes_the_old_line(tmp_path):
+    ps, gs = ProductStore(tmp_path), GrocyStore(data_dir=tmp_path)
+    _map(ps, "Milch", grocy_id=1)
+    bag = _map(ps, "Tragetasche", not_in_grocy=True)
+    receipt = _receipt("r1", [_line("Milch"), _line("Tragetasche", "0.30")])
+    push_receipt(receipt, ps.snapshot(), gs, _FakeGrocyClient())
+
+    ps.link_grocy(bag.id, 9)
+    later = _FakeGrocyClient()
+    push_newly_ready([receipt], ps.snapshot(), gs, later, product_ids={bag.id})
+
+    assert later.added == []  # Grocy never receives months-old stock
+    assert gs.get_push_state("r1")[1].status == "unlinked"
+
+
+def test_deciding_a_name_with_its_grocy_link_pushes_to_that_link(tmp_path):
+    ps, gs = ProductStore(tmp_path), GrocyStore(data_dir=tmp_path)
     receipt = _receipt("r1", [_line("Neues Produkt")])
     client = _FakeGrocyClient()
 
-    pushed = create_product_and_map_and_push("Neues Produkt", "Neues Produkt", [receipt], gs, client)
+    _map(ps, "Neues Produkt", grocy_id=42)  # decision and link saved before the push
+    pushed = push_newly_ready([receipt], ps.snapshot(), gs, client, names={("Kaufland", "Neues Produkt")})
 
     assert pushed == ["r1"]
+    assert [a[0] for a in client.added] == [42]
+    assert gs.get_push_state("r1")[0].status == "pushed"
+
+
+def test_only_receipts_touched_by_the_decision_are_pushed(tmp_path):
+    ps, gs = ProductStore(tmp_path), GrocyStore(data_dir=tmp_path)
+    _map(ps, "Brot", grocy_id=2)
+    milk = _map(ps, "Milch", grocy_id=1)
+    r1 = _receipt("r1", [_line("Milch"), _line("Brot")])
+    r2 = _receipt("r2", [_line("Brot")])  # ready too, but untouched by this decision
+
+    pushed = push_newly_ready([r1, r2], ps.snapshot(), gs, _FakeGrocyClient(), product_ids={milk.id})
+
+    assert pushed == ["r1"]
+
+
+def test_a_retry_only_reattempts_failed_lines(tmp_path):
+    ps, gs = ProductStore(tmp_path), GrocyStore(data_dir=tmp_path)
+    _map(ps, "Milch", grocy_id=1)
+    _map(ps, "Brot", grocy_id=2)
+    receipt = _receipt("r1", [_line("Milch"), _line("Brot")])
+
+    first = push_receipt(receipt, ps.snapshot(), gs, _FakeGrocyClient(fail_product_ids={2}))
+    assert first is False
+    assert gs.get_push_state("r1")[1].status == "failed"
+
+    retry_client = _FakeGrocyClient()
+    second = push_receipt(receipt, ps.snapshot(), gs, retry_client)
+
+    assert second is True
+    assert retry_client.added == [(2, Decimal("1"), Decimal("2.00"), "2026-08-27")]
+
+
+def test_creating_a_grocy_product_uses_the_defaults(tmp_path):
+    gs = GrocyStore(data_dir=tmp_path)
+    gs.set_defaults(GrocyProductDefaults(location_id=1, quantity_unit_id=3))
+    client = _FakeGrocyClient()
+
+    grocy_id = create_grocy_product("Neues Produkt", gs, client)
+
+    assert grocy_id == 101
     assert client.created == [{
         "name": "Neues Produkt", "location_id": 1, "qu_id_purchase": 3, "qu_id_stock": 3,
     }]
-    assert gs.all_mappings()["Neues Produkt"].grocy_product_id == 101
+
+
+def test_creating_a_grocy_product_without_defaults_fails(tmp_path):
+    with pytest.raises(ValueError, match="Grocy Product Defaults are not configured yet."):
+        create_grocy_product("Neues Produkt", GrocyStore(data_dir=tmp_path), _FakeGrocyClient())

@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from receipt_radar.grocy_client import GrocyLocation, GrocyProduct, GrocyQuantityUnit
 from receipt_radar.grocy_store import GrocyProductDefaults, GrocyStore
 from receipt_radar.models import LineItem, Receipt, Store
+from receipt_radar.products import ProductStore
 from receipt_radar.server import create_app
 from receipt_radar.store import ReceiptStore
 
@@ -197,51 +198,248 @@ class _FakeGrocyClient:
         return self.connected
 
 
-def _grocy_client_app(tmp_path, *, grocy_client=None):
+def _grocy_client_app(tmp_path, *, grocy_client=None, monkeypatch=None):
+    if grocy_client is None and monkeypatch is not None:
+        monkeypatch.delenv("GROCY_URL", raising=False)
+        monkeypatch.delenv("GROCY_API_KEY", raising=False)
     store = ReceiptStore(data_dir=tmp_path / "data")
     grocy_store = GrocyStore(data_dir=tmp_path / "data")
     app = create_app(store, web_dir=tmp_path / "web", grocy_store=grocy_store, grocy_client=grocy_client)
     return TestClient(app), store, grocy_store
 
 
-def _receipt_with_one_item(rid="r1", name="Milch") -> Receipt:
-    li = LineItem(name=name, quantity=Decimal(1), unit_price=Decimal("2.00"),
-                  total_price=Decimal("2.00"), tax_class="A")
-    return Receipt(receipt_id=rid, purchased_at=datetime(2026, 8, 27, 10, 0, 0),
-                    store=Store(name="Kaufland"), line_items=[li], total=Decimal("2.00"))
+def _item(name, price="2.00") -> LineItem:
+    return LineItem(name=name, quantity=Decimal(1), unit_price=Decimal(price),
+                    total_price=Decimal(price), tax_class="A")
 
 
-def test_grocy_endpoints_503_when_not_configured(tmp_path, monkeypatch):
-    monkeypatch.delenv("GROCY_URL", raising=False)
-    monkeypatch.delenv("GROCY_API_KEY", raising=False)
-    client, store, _gs = _grocy_client_app(tmp_path)
-    store.save(_receipt_with_one_item())
+def _receipt(rid, items, day=27) -> Receipt:
+    return Receipt(receipt_id=rid, purchased_at=datetime(2026, 8, day, 10, 0, 0),
+                   store=Store(name="Kaufland"), line_items=items,
+                   total=sum((li.total_price for li in items), Decimal(0)))
 
+
+def _receipt_with_one_item(rid="r1", name="Milch", price="2.00", day=27) -> Receipt:
+    return _receipt(rid, [_item(name, price)], day=day)
+
+
+def _products(tmp_path) -> ProductStore:
+    return ProductStore(tmp_path / "data")
+
+
+def test_mapping_works_without_grocy_and_grocy_links_need_it(tmp_path, monkeypatch):
+    client, store, _gs = _grocy_client_app(tmp_path, monkeypatch=monkeypatch)
+    store.save(_receipt_with_one_item("r1", "Milch"))
+    assert client.get("/api/mappings/pending").json()["count"] == 1
+
+    res = client.post("/api/mappings", json={
+        "retailer": "Kaufland", "name": "Milch", "product": {"new_product": {"name": "H-Milch 1 l"}},
+    })
+
+    assert res.status_code == 200
+    assert client.get("/api/mappings/pending").json()["count"] == 0
+    [product] = _products(tmp_path).all_products().values()
+    assert product.name == "H-Milch 1 l"
+    put = client.put(f"/api/products/{product.id}/grocy-link", json={"kind": "existing", "grocy_product_id": 1})
+    assert put.status_code == 503
     assert client.get("/api/grocy/search", params={"q": "Milch"}).status_code == 503
-    assert client.post("/api/grocy/mappings", json={"raw_name": "Milch", "grocy_product_id": 1}).status_code == 503
     assert client.post("/api/grocy/receipts/r1/retry").status_code == 503
 
 
-def test_grocy_pending_lists_receipts_with_unresolved_items(tmp_path):
+def test_the_pending_list_orders_sections_and_counts_them(tmp_path):
+    client, store, _gs = _grocy_client_app(tmp_path, grocy_client=_FakeGrocyClient())
+    ps = _products(tmp_path)
+    bar = ps.create_product("Milka 100 g", origin="user", grocy_product_id=10)
+    maxx = ps.create_product("Milka Maxx", origin="user", grocy_product_id=11)
+    ps.decide_mapping("Kaufland", "Milka Haselnuss", product_ids=[bar.id, maxx.id], decided_by="user")
+    bag = ps.create_product("Tragetasche", origin="user")  # no Grocy decision yet
+    ps.decide_mapping("Kaufland", "Tragetasche", product_ids=[bag.id], decided_by="user")
+    for day, price in [(1, "0.89"), (2, "0.95"), (3, "17.99")]:
+        store.save(_receipt_with_one_item(f"radler{day}", "Radler", price, day=day))
+    store.save(_receipt("r4", [_item("Milka Haselnuss", "1.99"), _item("Käse"), _item("Tragetasche", "0.30")], day=4))
+    store.save(_receipt("r5", [_item("Brot"), _item("Käse")], day=5))
+
+    body = client.get("/api/mappings/pending").json()
+
+    [amb] = body["ambiguous"]
+    assert (amb["receipt_id"], amb["index"], amb["price"]) == ("r4", 0, "1.99")
+    assert [c["id"] for c in amb["candidates"]] == [bar.id, maxx.id]
+    assert [f["name"] for f in body["flagged"]] == ["Radler"]
+    # Radler is undecided too, but it is asked once, under "flagged"
+    assert [(u["name"], u["purchases"]) for u in body["undecided"]] == [("Käse", 2), ("Brot", 1)]
+    assert [p["id"] for p in body["grocy_undecided"]] == [bag.id]
+    assert body["count"] == 5
+
+
+def test_a_split_by_price_boundary_settles_a_flagged_name(tmp_path):
+    client, store, _gs = _grocy_client_app(tmp_path, grocy_client=_FakeGrocyClient())
+    for day, price in [(1, "0.99"), (2, "0.99"), (3, "4.79")]:
+        store.save(_receipt_with_one_item(f"t{day}", "Toffifee", price, day=day))
+    assert [f["name"] for f in client.get("/api/mappings/pending").json()["flagged"]] == ["Toffifee"]
+
+    res = client.post("/api/mappings/splits", json={
+        "retailer": "Kaufland", "name": "Toffifee", "boundaries": ["2.50"],
+        "products": [
+            {"new_product": {"name": "Toffifee 125 g"}, "grocy": {"kind": "not_in_grocy"}},
+            {"new_product": {"name": "Toffifee 400 g"}, "grocy": {"kind": "existing", "grocy_product_id": 1}},
+        ],
+    })
+
+    assert res.status_code == 200
+    body = client.get("/api/mappings/pending").json()
+    assert body["flagged"] == [] and body["ambiguous"] == [] and body["undecided"] == []
+    assert set(res.json()["pushed_receipt_ids"]) == {"t1", "t2", "t3"}
+
+
+def test_a_boundary_that_leaves_a_product_without_purchases_is_rejected(tmp_path):
+    client, store, _gs = _grocy_client_app(tmp_path, grocy_client=_FakeGrocyClient())
+    for day, price in [(1, "0.99"), (2, "0.99"), (3, "4.79")]:
+        store.save(_receipt_with_one_item(f"t{day}", "Toffifee", price, day=day))
+
+    res = client.post("/api/mappings/splits", json={
+        "retailer": "Kaufland", "name": "Toffifee", "boundaries": ["0.50"],
+        "products": [{"new_product": {"name": "Tiny"}}, {"new_product": {"name": "Toffifee"}}],
+    })
+
+    assert res.status_code == 422
+    assert _products(tmp_path).all_products() == {}
+
+
+def test_confirming_one_product_clears_the_flag(tmp_path):
+    client, store, _gs = _grocy_client_app(tmp_path, grocy_client=_FakeGrocyClient())
+    for day, price in [(1, "0.99"), (2, "0.99"), (3, "4.79")]:
+        store.save(_receipt_with_one_item(f"t{day}", "Toffifee", price, day=day))
+
+    res = client.post("/api/mappings/splits", json={"retailer": "Kaufland", "name": "Toffifee", "confirm_single": True})
+
+    assert res.status_code == 200
+    assert client.get("/api/mappings/pending").json()["flagged"] == []
+
+
+def test_a_third_purchase_flags_a_name(tmp_path):
+    client, store, _gs = _grocy_client_app(tmp_path, grocy_client=_FakeGrocyClient())
+    store.save(_receipt_with_one_item("a", "Radler", "0.89", day=1))
+    store.save(_receipt_with_one_item("b", "Radler", "17.99", day=2))
+    assert client.get("/api/mappings/pending").json()["flagged"] == []
+
+    store.save(_receipt_with_one_item("c", "Radler", "0.95", day=3))
+
+    assert [f["name"] for f in client.get("/api/mappings/pending").json()["flagged"]] == ["Radler"]
+
+
+def test_deciding_a_new_product_with_a_grocy_link_pushes_the_ready_receipt(tmp_path):
+    fake = _FakeGrocyClient()
+    client, store, gs = _grocy_client_app(tmp_path, grocy_client=fake)
+    store.save(_receipt_with_one_item("r1", "Milch"))
+
+    res = client.post("/api/mappings", json={
+        "retailer": "Kaufland", "name": "Milch",
+        "product": {"new_product": {"name": "H-Milch"}, "grocy": {"kind": "existing", "grocy_product_id": 1}},
+    })
+
+    assert res.status_code == 200
+    assert res.json() == {"pushed_receipt_ids": ["r1"]}
+    assert fake.added == [1]
+    assert gs.get_push_state("r1")[0].status == "pushed"
+
+
+def test_deciding_with_a_new_grocy_product_creates_it_with_the_defaults(tmp_path):
+    fake = _FakeGrocyClient()
+    client, store, gs = _grocy_client_app(tmp_path, grocy_client=fake)
+    gs.set_defaults(GrocyProductDefaults(location_id=1, quantity_unit_id=3))
+    store.save(_receipt_with_one_item("r1", "Neues Produkt"))
+
+    res = client.post("/api/mappings", json={
+        "retailer": "Kaufland", "name": "Neues Produkt",
+        "product": {"new_product": {"name": "Neues Produkt"}, "grocy": {"kind": "create"}},
+    })
+
+    assert res.status_code == 200
+    assert fake.created == ["Neues Produkt"]
+    assert fake.added == [201]
+
+
+def test_creating_a_grocy_product_without_defaults_changes_nothing(tmp_path):
+    fake = _FakeGrocyClient()
+    client, store, _gs = _grocy_client_app(tmp_path, grocy_client=fake)
+    store.save(_receipt_with_one_item("r1", "Neues Produkt"))
+
+    res = client.post("/api/mappings", json={
+        "retailer": "Kaufland", "name": "Neues Produkt",
+        "product": {"new_product": {"name": "Neues Produkt"}, "grocy": {"kind": "create"}},
+    })
+
+    assert res.status_code == 409
+    assert res.json()["detail"] == "Grocy Product Defaults are not configured yet."
+    assert fake.created == []
+    assert _products(tmp_path).all_products() == {}
+
+
+def test_a_non_product_decision_makes_the_receipt_ready(tmp_path):
+    client, store, gs = _grocy_client_app(tmp_path, grocy_client=_FakeGrocyClient())
+    store.save(_receipt_with_one_item("r1", "Tragetasche"))
+
+    res = client.post("/api/mappings", json={"retailer": "Kaufland", "name": "Tragetasche", "non_product": True})
+
+    assert res.json() == {"pushed_receipt_ids": ["r1"]}
+    assert gs.get_push_state("r1") == {}
+
+
+def test_assigning_an_ambiguous_line_removes_it_and_pushes_the_receipt(tmp_path):
+    fake = _FakeGrocyClient()
+    client, store, _gs = _grocy_client_app(tmp_path, grocy_client=fake)
+    ps = _products(tmp_path)
+    bar = ps.create_product("Milka 100 g", origin="user", grocy_product_id=10)
+    maxx = ps.create_product("Milka Maxx", origin="user", grocy_product_id=11)
+    ps.decide_mapping("Kaufland", "Milka Haselnuss", product_ids=[bar.id, maxx.id], decided_by="user")
+    store.save(_receipt_with_one_item("r1", "Milka Haselnuss", "1.99"))
+
+    res = client.post("/api/mappings/lines", json={"receipt_id": "r1", "index": 0, "product": {"product_id": maxx.id}})
+
+    assert res.json() == {"pushed_receipt_ids": ["r1"]}
+    assert fake.added == [11]
+    assert client.get("/api/mappings/pending").json()["ambiguous"] == []
+
+
+def test_a_second_product_can_link_to_an_already_linked_grocy_product(tmp_path):
+    client, _store, _gs = _grocy_client_app(tmp_path, grocy_client=_FakeGrocyClient())
+    ps = _products(tmp_path)
+    ps.create_product("Toffifee 125 g", origin="user", grocy_product_id=7)
+    box = ps.create_product("Toffifee 400 g", origin="user")
+
+    res = client.put(f"/api/products/{box.id}/grocy-link", json={"kind": "existing", "grocy_product_id": 7})
+
+    assert res.status_code == 200
+    assert ps.get_product(box.id).grocy_product_id == 7
+
+
+def test_products_can_be_listed_and_edited(tmp_path):
+    client, store, _gs = _grocy_client_app(tmp_path, grocy_client=_FakeGrocyClient())
+    ps = _products(tmp_path)
+    p = ps.create_product("Milch", origin="user")
+    ps.decide_mapping("Kaufland", "H-MILCH 3,5%", product_ids=[p.id], decided_by="user")
+    store.save(_receipt_with_one_item("r1", "H-MILCH 3,5%", "1.19"))
+
+    res = client.put(f"/api/products/{p.id}", json={"pack_size_value": "1", "pack_size_unit": "l"})
+
+    assert res.status_code == 200
+    [listed] = client.get("/api/products").json()
+    assert (listed["name"], listed["pack_size_value"], listed["pack_size_unit"]) == ("Milch", "1", "l")
+    assert listed["names"] == [{"retailer": "Kaufland", "name": "H-MILCH 3,5%"}]
+    assert (listed["price_min"], listed["price_max"], listed["purchases"]) == ("1.19", "1.19", 1)
+
+
+def test_unknown_products_and_retailers_are_rejected(tmp_path):
     client, store, _gs = _grocy_client_app(tmp_path, grocy_client=_FakeGrocyClient())
     store.save(_receipt_with_one_item("r1", "Milch"))
 
-    res = client.get("/api/grocy/pending")
-
-    assert res.status_code == 200
-    body = res.json()
-    assert len(body) == 1
-    assert body[0]["receipt_id"] == "r1"
-    assert body[0]["unresolved"] == [{"index": 0, "name": "Milch"}]
-    assert body[0]["failed"] == []
-
-
-def test_grocy_pending_omits_a_fully_resolved_receipt(tmp_path):
-    client, store, gs = _grocy_client_app(tmp_path, grocy_client=_FakeGrocyClient())
-    store.save(_receipt_with_one_item("r1", "Milch"))
-    gs.resolve_mapping("Milch", grocy_product_id=1)
-
-    assert client.get("/api/grocy/pending").json() == []
+    assert client.put("/api/products/local-nope", json={"name": "x"}).status_code == 404
+    assert client.post("/api/mappings", json={
+        "retailer": "Kaufland", "name": "Milch", "product": {"product_id": "local-nope"},
+    }).status_code == 404
+    assert client.post("/api/mappings", json={
+        "retailer": "Netto", "name": "Milch", "non_product": True,
+    }).status_code == 422
 
 
 def test_grocy_search_proxies_to_the_client(tmp_path):
@@ -253,80 +451,30 @@ def test_grocy_search_proxies_to_the_client(tmp_path):
     assert res.json() == [{"id": 1, "name": "Milch"}]
 
 
-def test_grocy_resolve_mapping_pushes_the_ready_receipt(tmp_path):
-    fake = _FakeGrocyClient()
-    client, store, gs = _grocy_client_app(tmp_path, grocy_client=fake)
-    store.save(_receipt_with_one_item("r1", "Milch"))
-
-    res = client.post("/api/grocy/mappings", json={"raw_name": "Milch", "grocy_product_id": 1})
-
-    assert res.status_code == 200
-    assert res.json() == {"pushed_receipt_ids": ["r1"]}
-    assert gs.get_push_state("r1")[0].status == "pushed"
-
-
-def test_grocy_resolve_mapping_pushes_every_receipt_that_becomes_ready(tmp_path):
-    # Product Mapping is global (keyed by raw name, not receipt) -- one
-    # resolution over the HTTP endpoint can bring multiple pending receipts
-    # to Grocy Push Readiness at once. grocy.py's resolve_mapping_and_push
-    # already covers this at the unit level (see
-    # test_resolve_mapping_and_push_pushes_every_receipt_that_becomes_ready
-    # in tests/test_grocy.py); this proves the real /api/grocy/mappings
-    # route wires it through correctly too.
-    fake = _FakeGrocyClient()
-    client, store, gs = _grocy_client_app(tmp_path, grocy_client=fake)
-    store.save(_receipt_with_one_item("r1", "Milch"))
-    store.save(_receipt_with_one_item("r2", "Milch"))
-
-    res = client.post("/api/grocy/mappings", json={"raw_name": "Milch", "grocy_product_id": 1})
-
-    assert res.status_code == 200
-    assert set(res.json()["pushed_receipt_ids"]) == {"r1", "r2"}
-    assert gs.get_push_state("r1")[0].status == "pushed"
-    assert gs.get_push_state("r2")[0].status == "pushed"
-
-
-def test_grocy_resolve_mapping_with_a_new_product_name_creates_it(tmp_path):
-    fake = _FakeGrocyClient()
-    client, store, gs = _grocy_client_app(tmp_path, grocy_client=fake)
-    gs.set_defaults(GrocyProductDefaults(location_id=1, quantity_unit_id=3))
-    store.save(_receipt_with_one_item("r1", "Neues Produkt"))
-
-    res = client.post("/api/grocy/mappings", json={"raw_name": "Neues Produkt", "new_product_name": "Neues Produkt"})
-
-    assert res.status_code == 200
-    assert fake.created == ["Neues Produkt"]
-    assert res.json()["pushed_receipt_ids"] == ["r1"]
-
-
-def test_grocy_resolve_mapping_with_a_new_product_name_409s_without_defaults(tmp_path):
-    fake = _FakeGrocyClient()
+def test_grocy_pending_lists_only_failed_pushes(tmp_path):
+    fake = _FakeGrocyClient(fail_product_ids={1})
     client, store, _gs = _grocy_client_app(tmp_path, grocy_client=fake)
-    store.save(_receipt_with_one_item("r1", "Neues Produkt"))
+    store.save(_receipt_with_one_item("r1", "Milch"))
+    store.save(_receipt_with_one_item("r2", "Käse"))  # undecided: a Mapping page matter now
+    client.post("/api/mappings", json={
+        "retailer": "Kaufland", "name": "Milch",
+        "product": {"new_product": {"name": "Milch"}, "grocy": {"kind": "existing", "grocy_product_id": 1}},
+    })
 
-    res = client.post("/api/grocy/mappings", json={"raw_name": "Neues Produkt", "new_product_name": "Neues Produkt"})
+    body = client.get("/api/grocy/pending").json()
 
-    assert res.status_code == 409
-    assert res.json()["detail"] == "Grocy Product Defaults are not configured yet."
-    assert fake.created == []
-
-
-def test_grocy_resolve_mapping_skip(tmp_path):
-    client, store, gs = _grocy_client_app(tmp_path, grocy_client=_FakeGrocyClient())
-    store.save(_receipt_with_one_item("r1", "K Card XTRA Rabatt"))
-
-    res = client.post("/api/grocy/mappings", json={"raw_name": "K Card XTRA Rabatt", "skipped": True})
-
-    assert res.status_code == 200
-    assert res.json() == {"pushed_receipt_ids": ["r1"]}
-    assert gs.all_mappings()["K Card XTRA Rabatt"].skipped is True
+    assert [r["receipt_id"] for r in body] == ["r1"]
+    assert body[0]["failed"] == [{"index": 0, "name": "Milch", "error": "Grocy unreachable"}]
 
 
 def test_grocy_retry_only_reattempts_failed_items(tmp_path):
     fake = _FakeGrocyClient(fail_product_ids={1})
     client, store, gs = _grocy_client_app(tmp_path, grocy_client=fake)
     store.save(_receipt_with_one_item("r1", "Milch"))
-    client.post("/api/grocy/mappings", json={"raw_name": "Milch", "grocy_product_id": 1})
+    client.post("/api/mappings", json={
+        "retailer": "Kaufland", "name": "Milch",
+        "product": {"new_product": {"name": "Milch"}, "grocy": {"kind": "existing", "grocy_product_id": 1}},
+    })
     assert gs.get_push_state("r1")[0].status == "failed"
 
     fake._fail_product_ids = set()  # Grocy reachable again
@@ -337,22 +485,15 @@ def test_grocy_retry_only_reattempts_failed_items(tmp_path):
     assert gs.get_push_state("r1")[0].status == "pushed"
 
 
-def test_grocy_retry_409s_for_a_receipt_that_is_not_fully_mapped(tmp_path):
-    # grocy_retry must re-check Grocy Push Readiness itself -- the
-    # all-or-nothing design means a receipt should never get a partial push,
-    # even via a direct retry call that bypasses the normal
-    # /api/grocy/mappings flow.
+def test_grocy_retry_409s_for_a_receipt_that_is_not_ready(tmp_path):
+    # the retry must re-check Grocy Push Readiness itself, so a receipt
+    # never gets a partial push through a direct retry call
     fake = _FakeGrocyClient()
     client, store, gs = _grocy_client_app(tmp_path, grocy_client=fake)
-    li_mapped = LineItem(name="Milch", quantity=Decimal(1), unit_price=Decimal("2.00"),
-                          total_price=Decimal("2.00"), tax_class="A")
-    li_unmapped = LineItem(name="Butter", quantity=Decimal(1), unit_price=Decimal("2.00"),
-                            total_price=Decimal("2.00"), tax_class="A")
-    receipt = Receipt(receipt_id="r1", purchased_at=datetime(2026, 8, 27, 10, 0, 0),
-                       store=Store(name="Kaufland"), line_items=[li_mapped, li_unmapped],
-                       total=Decimal("4.00"))
-    store.save(receipt)
-    gs.resolve_mapping("Milch", grocy_product_id=1)  # "Butter" still unresolved
+    ps = _products(tmp_path)
+    milk = ps.create_product("Milch", origin="user", grocy_product_id=1)
+    ps.decide_mapping("Kaufland", "Milch", product_ids=[milk.id], decided_by="user")
+    store.save(_receipt("r1", [_item("Milch"), _item("Butter")]))  # "Butter" still undecided
 
     res = client.post("/api/grocy/receipts/r1/retry")
 
