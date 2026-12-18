@@ -18,6 +18,8 @@ class Platform:
         self.unknown_keys: set[str] = set()  # answered with 401
         self.blocked_keys: set[str] = set()  # answered with 403
         self.forget_every_key = False
+        self.submission_requests = 0
+        self.fail_submission_requests_from: int | None = None  # 1-based; 503 from that request on
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -39,6 +41,9 @@ class Platform:
                 return httpx.Response(304)
             return httpx.Response(200, json=doc)
         if path == "/v1/submissions":
+            self.submission_requests += 1
+            if self.fail_submission_requests_from and self.submission_requests >= self.fail_submission_requests_from:
+                return httpx.Response(503)
             body = json.loads(request.content)
             self.received.extend(body["submissions"])
             ids = [s["id"] for s in body["submissions"]]

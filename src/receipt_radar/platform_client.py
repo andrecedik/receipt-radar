@@ -30,6 +30,8 @@ log = logging.getLogger(__name__)
 
 T = TypeVar("T")
 
+MAX_SUBMISSIONS_PER_REQUEST = 100  # the most docs/catalog-format.md lets one request carry
+
 
 def _field(resp: httpx.Response, name: str):
     """A field of a JSON reply; ValueError when the reply isn't the
@@ -179,12 +181,17 @@ def sync(data_dir: Path, receipts: list[Receipt], client: PlatformClient | None,
     outbox = Outbox(data_dir)
     withdraw_superseded(outbox, receipts, ProductStore(data_dir).snapshot())
     due = outbox.due(now or datetime.now())
-    if client.send_submissions and due:
+    if not client.send_submissions:
+        return report
+    # Oldest first, and a failed chunk leaves it and every later one for
+    # the next sync rather than pressing on against a struggling platform.
+    for start in range(0, len(due), MAX_SUBMISSIONS_PER_REQUEST):
+        chunk = due[start:start + MAX_SUBMISSIONS_PER_REQUEST]
         try:
-            accepted = key.call(lambda k: client.send(k, due))
+            accepted = key.call(lambda k: client.send(k, chunk))
         except (httpx.HTTPError, ValueError) as exc:
-            _error(report, f"Could not send {len(due)} submission(s): {exc}")
-        else:
-            outbox.remove(accepted)
-            report.sent = len(accepted & {s.id for s in due})
+            _error(report, f"Could not send {len(due) - start} submission(s): {exc}")
+            break
+        outbox.remove(accepted)
+        report.sent += len(accepted & {s.id for s in chunk})
     return report

@@ -186,7 +186,7 @@ The client downloads the catalog of each retailer it has receipts from, and noth
 
 ### Send submissions
 
-`POST /v1/submissions` with a submission document.
+`POST /v1/submissions` with a submission document of at most 100 submissions. A client with more due sends them in several requests, oldest first, and stops at the first request that fails; the rest wait for its next sync.
 
 ```json
 { "accepted": ["6f1d2c3b-4a5e-4f60-8b7a-9c0d1e2f3a4b"] }

@@ -422,3 +422,36 @@ def test_a_platform_that_rejects_every_key_gets_one_new_key_per_sync(tmp_path):
 
     assert len(report.errors) == 2
     assert platform.paths().count("/v1/installations") == 2
+
+
+def _queue_decided(tmp_path, count: int) -> Receipt:
+    names = [f"Pfand {i:03}" for i in range(count)]
+    receipt = _decided_non_products(tmp_path, *names)
+    for name in names:
+        Outbox(tmp_path).queue_mapping("Kaufland", name, Decimal("0.20"), non_product=True, now=T0)
+    return receipt
+
+
+def test_a_large_backlog_goes_out_in_chunks_of_at_most_100(tmp_path):
+    platform = Platform()
+    receipt = _queue_decided(tmp_path, 250)
+
+    report = sync(tmp_path, [receipt], _client(platform), now=T0 + timedelta(days=15))
+
+    sizes = [len(json.loads(r.content)["submissions"]) for r in platform.requests if r.url.path == "/v1/submissions"]
+    assert sizes == [100, 100, 50]
+    assert [s["name"] for s in platform.received] == [f"Pfand {i:03}" for i in range(250)]
+    assert report.sent == 250
+    assert Outbox(tmp_path).entries() == []
+
+
+def test_a_failed_chunk_keeps_it_and_the_later_chunks_for_the_next_sync(tmp_path):
+    platform = Platform()
+    platform.fail_submission_requests_from = 2
+    receipt = _queue_decided(tmp_path, 250)
+
+    report = sync(tmp_path, [receipt], _client(platform), now=T0 + timedelta(days=15))
+
+    assert platform.submission_requests == 2
+    assert report.sent == 100 and report.errors
+    assert [e.submission.name for e in Outbox(tmp_path).entries()] == [f"Pfand {i:03}" for i in range(100, 250)]
