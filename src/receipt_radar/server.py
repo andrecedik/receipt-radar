@@ -30,8 +30,9 @@ from .parse import is_supported, parse_file
 from .platform_client import PlatformClient, sync
 from .product_migration import ensure_migrated
 from .split_check import flagged_names, purchases_by_name
-from .product_resolution import band_index, resolve_receipt
+from .product_resolution import band_index, catalog_conflicts, resolve_receipt
 from .products import Product, ProductState, ProductStore
+from .submissions import Outbox, queue_decision, queue_decisions
 from .store import ReceiptStore
 
 log = logging.getLogger(__name__)
@@ -80,6 +81,13 @@ class _SplitDecision(BaseModel):
     confirm_single: bool = False
     products: list[_ProductChoice] = []
     boundaries: list[Decimal] = []
+
+
+class _ConflictChoice(BaseModel):
+    retailer: str
+    name: str
+    version: int
+    keep: Literal["mine", "catalog"]
 
 
 class _ProductEdit(BaseModel):
@@ -219,10 +227,10 @@ def create_app(
         if choice.kind == "create" and grocy_store.get_defaults() is None:
             raise HTTPException(409, detail="Grocy Product Defaults are not configured yet.")
 
-    def _check_product_choice(choice: _ProductChoice, products: dict[str, Product]) -> None:
+    def _check_product_choice(choice: _ProductChoice, state: ProductState) -> None:
         if (choice.product_id is None) == (choice.new_product is None):
             raise HTTPException(422, detail="Choose an existing Product or describe a new one.")
-        if choice.product_id is not None and choice.product_id not in products:
+        if choice.product_id is not None and state.product(choice.product_id) is None:
             raise HTTPException(404, detail="Product not found.")
         _check_grocy_choice(choice.grocy)
 
@@ -239,13 +247,13 @@ def create_app(
         else:
             product_store.link_grocy(product_id, grocy_id)
 
-    def _grocy_ids_for(choices: list[_ProductChoice], products: dict[str, Product]) -> list[int | None]:
+    def _grocy_ids_for(choices: list[_ProductChoice], state: ProductState) -> list[int | None]:
         # Grocy has no transaction: a product created before a later failure
         # stays there, so the error names it for the user to pick on a retry.
         ids: list[int | None] = []
         created: list[str] = []
         for choice in choices:
-            name = choice.new_product.name if choice.new_product else products[choice.product_id].name
+            name = choice.new_product.name if choice.new_product else state.product(choice.product_id).name
             try:
                 grocy_id = _grocy_id_for(choice.grocy, name) if choice.grocy is not None else None
             except httpx.HTTPError as exc:
@@ -256,14 +264,14 @@ def create_app(
             ids.append(grocy_id)
         return ids
 
-    def _apply_product_choices(choices: list[_ProductChoice], products: dict[str, Product]) -> list[str]:
-        grocy_ids = _grocy_ids_for(choices, products)
-        return [_save_product_choice(c, products, g) for c, g in zip(choices, grocy_ids)]
+    def _apply_product_choices(choices: list[_ProductChoice], state: ProductState) -> list[str]:
+        grocy_ids = _grocy_ids_for(choices, state)
+        return [_save_product_choice(c, state, g) for c, g in zip(choices, grocy_ids)]
 
-    def _apply_product_choice(choice: _ProductChoice, products: dict[str, Product]) -> str:
-        return _apply_product_choices([choice], products)[0]
+    def _apply_product_choice(choice: _ProductChoice, state: ProductState) -> str:
+        return _apply_product_choices([choice], state)[0]
 
-    def _save_product_choice(choice: _ProductChoice, products: dict[str, Product], grocy_id: int | None) -> str:
+    def _save_product_choice(choice: _ProductChoice, state: ProductState, grocy_id: int | None) -> str:
         if choice.new_product is not None:
             new = choice.new_product
             product = product_store.create_product(
@@ -271,10 +279,16 @@ def create_app(
                 pack_size_unit=new.pack_size_unit, ean=new.ean,
             )
         else:
-            product = products[choice.product_id]
+            product = state.product(choice.product_id)
         if choice.grocy is not None:
             _save_grocy_link(product.id, grocy_id)
         return product.id
+
+    def _queue_submissions(names: set[tuple[str, str]]) -> None:
+        # Only with the platform configured: off, the app behaves as if it
+        # didn't exist. Decisions made meanwhile are checked at its first sync.
+        if platform_client is not None:
+            queue_decisions(Outbox(store.data_dir), store.all(), product_store.snapshot(), names)
 
     def _after_change(**touched) -> dict:
         pushed: list[str] = []
@@ -326,6 +340,26 @@ def create_app(
                         grocy_undecided[product.id] = product
 
         undecided_list = sorted(undecided.values(), key=lambda u: (-u["purchases"], u["name"]))
+        conflicts = [
+            {
+                "retailer": c.retailer, "name": c.name, "version": c.version,
+                "mine": {
+                    "non_product": c.mine.non_product,
+                    "products": [_product_summary(state.product(pid), stats) for pid in c.mine.product_ids],
+                },
+                "catalog": {
+                    "non_product": c.catalog.non_product,
+                    "products": [
+                        {
+                            **_product_summary(state.product(state.canonical_id(mp.product_id)), stats),
+                            "band": mp.band.model_dump(mode="json") if mp.band else None,
+                        }
+                        for mp in c.catalog.products
+                    ],
+                },
+            }
+            for c in catalog_conflicts(state)
+        ]
         return {
             "ambiguous": ambiguous,
             "flagged": [
@@ -345,27 +379,31 @@ def create_app(
             ],
             "undecided": undecided_list,
             "grocy_undecided": [_product_summary(p, stats) for p in grocy_undecided.values()],
-            "count": len(ambiguous) + len(flagged) + len(undecided_list) + len(grocy_undecided),
+            "conflicts": conflicts,
+            "count": (
+                len(ambiguous) + len(flagged) + len(undecided_list) + len(grocy_undecided) + len(conflicts)
+            ),
         }
 
     @app.post("/api/mappings")
     def decide_mapping(body: _MappingDecision) -> dict:
         _require_retailer(body.retailer)
-        products = product_store.all_products()
+        state = product_store.snapshot()
         if body.non_product == (body.product is not None):
             raise HTTPException(422, detail="Choose a Product or mark the name as a Non-Product Line.")
         if body.product is not None:
-            _check_product_choice(body.product, products)
+            _check_product_choice(body.product, state)
         try:
             if body.non_product:
                 product_store.decide_mapping(body.retailer, body.name, non_product=True, decided_by="user")
             else:
-                product_id = _apply_product_choice(body.product, products)
+                product_id = _apply_product_choice(body.product, state)
                 product_store.decide_mapping(
                     body.retailer, body.name, product_ids=[product_id], decided_by="user",
                 )
         except ValueError as exc:
             raise HTTPException(409, detail=str(exc)) from exc
+        _queue_submissions({(body.retailer, body.name)})
         return _after_change(names={(body.retailer, body.name)})
 
     @app.post("/api/mappings/lines")
@@ -375,15 +413,20 @@ def create_app(
         receipt = store.load(body.receipt_id)
         if not 0 <= body.index < len(receipt.line_items) or receipt.line_items[body.index].tax_class is None:
             raise HTTPException(422, detail="No product line at that position.")
-        products = product_store.all_products()
-        _check_product_choice(body.product, products)
+        state = product_store.snapshot()
+        _check_product_choice(body.product, state)
         try:
-            product_id = _apply_product_choice(body.product, products)
+            product_id = _apply_product_choice(body.product, state)
         except ValueError as exc:
             raise HTTPException(409, detail=str(exc)) from exc
-        product_store.assign_line(
-            body.receipt_id, body.index, name=receipt.line_items[body.index].name, product_id=product_id,
-        )
+        name = receipt.line_items[body.index].name
+        product_store.assign_line(body.receipt_id, body.index, name=name, product_id=product_id)
+        if platform_client is not None:
+            state = product_store.snapshot()
+            line = resolve_receipt(receipt, state)[body.index]
+            queue_decision(
+                Outbox(store.data_dir), (receipt.store.name, name, product_id), line.effective_unit_price, state,
+            )
         return _after_change(receipt_ids={body.receipt_id})
 
     @app.post("/api/mappings/splits")
@@ -397,9 +440,9 @@ def create_app(
             raise HTTPException(422, detail="A split needs two or more Products and one boundary between each pair.")
         if any(a >= b for a, b in zip(body.boundaries, body.boundaries[1:])):
             raise HTTPException(422, detail="Boundaries must go from low to high.")
-        products = product_store.all_products()
+        state = product_store.snapshot()
         for choice in body.products:
-            _check_product_choice(choice, products)
+            _check_product_choice(choice, state)
         purchases = purchases_by_name(store.all(), product_store.snapshot()).get((body.retailer, body.name), [])
         counts = [0] * len(body.products)
         for p in purchases:
@@ -408,10 +451,26 @@ def create_app(
             raise HTTPException(422, detail="Each Product needs at least one past purchase between its boundaries.")
 
         try:
-            product_ids = _apply_product_choices(body.products, products)
+            product_ids = _apply_product_choices(body.products, state)
         except ValueError as exc:
             raise HTTPException(409, detail=str(exc)) from exc
         product_store.split_name(body.retailer, body.name, product_ids=product_ids, boundaries=body.boundaries)
+        _queue_submissions({(body.retailer, body.name)})
+        return _after_change(names={(body.retailer, body.name)})
+
+    @app.post("/api/mappings/conflicts")
+    def answer_conflict(body: _ConflictChoice) -> dict:
+        state = product_store.snapshot()
+        conflict = next(
+            (c for c in catalog_conflicts(state) if (c.retailer, c.name, c.version) == (body.retailer, body.name, body.version)),
+            None,
+        )
+        if conflict is None:
+            raise HTTPException(404, detail="No such conflict with the catalog.")
+        if body.keep == "mine":
+            product_store.keep_mine(body.retailer, body.name, body.version)
+        else:
+            product_store.remove_mapping(body.retailer, body.name)
         return _after_change(names={(body.retailer, body.name)})
 
     @app.get("/api/products")

@@ -14,6 +14,7 @@ import { Input } from "@/components/ui/input"
 import { fmtDateTime } from "@/lib/format"
 import { fetchGrocySettings, searchGrocyProducts } from "@/lib/grocy"
 import {
+  answerConflict,
   answerLine,
   boundariesFor,
   confirmSingle,
@@ -25,6 +26,8 @@ import {
   setGrocyLink,
   splitName,
   type AmbiguousLine,
+  type CatalogConflict,
+  type ConflictSide,
   type FlaggedName,
   type GrocyChoice,
   type PendingMappings,
@@ -540,6 +543,48 @@ function GrocyLinkRow({ product, ctx }: { product: ProductSummary; ctx: PageCont
   )
 }
 
+function sideLabel(side: ConflictSide): string {
+  return side.non_product ? "Not a product" : side.products.map(productLabel).join(" / ")
+}
+
+function ConflictRow({ conflict, ctx }: { conflict: CatalogConflict; ctx: PageContext }) {
+  const { busy, error, run } = useAction(ctx.onDone)
+  return (
+    <div className="flex flex-col gap-2 border-b border-border pb-3 last:border-0 last:pb-0">
+      <div>
+        <span className="font-medium">{conflict.name}</span>
+        <span className="ml-2 text-sm text-muted-foreground">{conflict.retailer}</span>
+      </div>
+      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
+        <dt className="text-muted-foreground">Yours</dt>
+        <dd>{sideLabel(conflict.mine)}</dd>
+        <dt className="text-muted-foreground">Catalog</dt>
+        <dd>{sideLabel(conflict.catalog)}</dd>
+      </dl>
+      <div className="flex flex-wrap gap-2">
+        <Button
+          size="sm"
+          variant="outline"
+          aria-label={`Keep mine for "${conflict.name}"`}
+          disabled={busy}
+          onClick={() => run(() => answerConflict(conflict, "mine"))}
+        >
+          Keep mine
+        </Button>
+        <Button
+          size="sm"
+          aria-label={`Take the catalog's for "${conflict.name}"`}
+          disabled={busy}
+          onClick={() => run(() => answerConflict(conflict, "catalog"))}
+        >
+          Take the catalog&apos;s
+        </Button>
+      </div>
+      <RowError error={error} />
+    </div>
+  )
+}
+
 function Section({ title, hint, children }: { title: string; hint: string; children: React.ReactNode }) {
   return (
     <Card>
@@ -594,6 +639,16 @@ export function MappingPage() {
       </div>
       {loadError && <p className="text-sm text-destructive">{loadError}</p>}
       {pending && pending.count === 0 && <p className="text-sm text-muted-foreground">Nothing to decide.</p>}
+      {pending && pending.conflicts.length > 0 && (
+        <Section
+          title="The catalog disagrees"
+          hint="You decided these names differently from the shared Product Catalog. Yours applies until you choose."
+        >
+          {pending.conflicts.map((c) => (
+            <ConflictRow key={`${c.retailer}:${c.name}`} conflict={c} ctx={ctx} />
+          ))}
+        </Section>
+      )}
       {pending && pending.ambiguous.length > 0 && (
         <Section title="Which Product was this?" hint="Lines whose price fits none of the name's Products.">
           {pending.ambiguous.map((line) => (

@@ -13,36 +13,18 @@ from __future__ import annotations
 
 import logging
 import os
-import random
-import threading
-import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
-from decimal import Decimal
+from datetime import datetime
 from pathlib import Path
 
 import httpx
-from pydantic import BaseModel
 
-from .catalog import (
-    FORMAT_VERSION,
-    CatalogStore,
-    MappingSubmission,
-    ProductRef,
-    Submission,
-    retailer_slug,
-)
+from .catalog import FORMAT_VERSION, CatalogStore, Submission, retailer_slug
 from .models import Receipt
-from .products import _read_json, _write_json
+from .products import ProductStore, _read_json, _write_json
+from .submissions import Outbox, queue_decisions
 
 log = logging.getLogger(__name__)
-
-# Each submission waits a random 1 to 14 days, so the new names from one
-# receipt don't reach the platform together within a day of the purchase,
-# which would let it piece the receipt and its date back together.
-MIN_HOLD = timedelta(days=1)
-MAX_HOLD = timedelta(days=14)
-
 
 class PlatformClient:
     def __init__(
@@ -86,56 +68,6 @@ class PlatformClient:
         return set(resp.json()["accepted"])
 
 
-class OutboxEntry(BaseModel):
-    submission: Submission
-    not_before: datetime
-
-
-# The server's daily sync and a request that queues a decision can touch
-# the outbox at the same time.
-_outbox_lock = threading.Lock()
-
-
-class Outbox:
-    def __init__(self, data_dir: Path) -> None:
-        self._path = data_dir / "platform" / "outbox.json"
-
-    def entries(self) -> list[OutboxEntry]:
-        return [OutboxEntry.model_validate(e) for e in _read_json(self._path, [])]
-
-    def _save(self, entries: list[OutboxEntry]) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        _write_json(self._path, [e.model_dump(mode="json", exclude_none=True) for e in entries])
-
-    def queue(self, submission: Submission, now: datetime | None = None) -> None:
-        hold = MIN_HOLD + (MAX_HOLD - MIN_HOLD) * random.random()
-        entry = OutboxEntry(submission=submission, not_before=(now or datetime.now()) + hold)
-        with _outbox_lock:
-            self._save([*self.entries(), entry])
-
-    def queue_mapping(
-        self,
-        retailer: str,
-        name: str,
-        price: Decimal,
-        *,
-        product: ProductRef | None = None,
-        non_product: bool = False,
-        now: datetime | None = None,
-    ) -> None:
-        self.queue(MappingSubmission(
-            id=str(uuid.uuid4()), retailer=retailer, name=name, product=product,
-            non_product=non_product, price=price,
-        ), now)
-
-    def due(self, now: datetime) -> list[Submission]:
-        return [e.submission for e in self.entries() if e.not_before <= now]
-
-    def remove(self, ids: set[str]) -> None:
-        with _outbox_lock:
-            self._save([e for e in self.entries() if e.submission.id not in ids])
-
-
 @dataclass
 class SyncReport:
     status: str  # "off" or "done"
@@ -144,14 +76,30 @@ class SyncReport:
     errors: list[str] = field(default_factory=list)
 
 
+def _installation_path(data_dir: Path) -> Path:
+    return data_dir / "platform" / "installation.json"
+
+
 def _installation_key(data_dir: Path, client: PlatformClient) -> str:
-    path = data_dir / "platform" / "installation.json"
+    path = _installation_path(data_dir)
     stored = _read_json(path, {})
     if "installation_key" not in stored:
         path.parent.mkdir(parents=True, exist_ok=True)
         stored = {"installation_key": client.request_installation_key()}
         _write_json(path, stored)
     return stored["installation_key"]
+
+
+def _queue_stored_decisions_once(data_dir: Path, receipts: list[Receipt]) -> None:
+    # Decisions made before the platform was configured, the migration's
+    # above all, are checked once against the freshly downloaded catalogs.
+    # The first installation's decisions seed an empty catalog this way.
+    path = _installation_path(data_dir)
+    stored = _read_json(path, {})
+    if stored.get("decisions_checked"):
+        return
+    queue_decisions(Outbox(data_dir), receipts, ProductStore(data_dir).snapshot())
+    _write_json(path, {**stored, "decisions_checked": True})
 
 
 def _error(report: SyncReport, message: str) -> None:
@@ -183,6 +131,9 @@ def sync(data_dir: Path, receipts: list[Receipt], client: PlatformClient | None,
                 report.updated.append(retailer)
         except (httpx.HTTPError, ValueError) as exc:  # ValueError covers an unreadable document
             _error(report, f"Kept the current {retailer} catalog: {exc}")
+
+    if not report.errors:
+        _queue_stored_decisions_once(data_dir, receipts)
 
     outbox = Outbox(data_dir)
     due = outbox.due(now or datetime.now())

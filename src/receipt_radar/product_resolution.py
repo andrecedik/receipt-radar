@@ -167,10 +167,13 @@ def _agrees(mine: Mapping, theirs: CatalogMapping, state: ProductState) -> bool:
 
 
 def catalog_conflicts(state: ProductState) -> list[CatalogConflict]:
-    """Every decided name whose catalog mapping says something else."""
+    """Every decided name whose catalog mapping says something else, unless
+    the user already chose to keep theirs against that catalog version."""
     conflicts = []
     for (retailer, name), mine in state.mappings.items():
         theirs = state.catalog_mapping(retailer, name)
-        if theirs is not None and not _agrees(mine, theirs, state):
+        if theirs is None or (retailer, name, theirs.version) in state.kept_conflicts:
+            continue
+        if not _agrees(mine, theirs, state):
             conflicts.append(CatalogConflict(retailer, name, theirs.version, mine, theirs))
     return conflicts

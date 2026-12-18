@@ -105,6 +105,8 @@ class ProductState:
     # those that are one of its own local Products are left out.
     catalog_products: dict[str, Product] = field(default_factory=dict)
     aliases: dict[str, str] = field(default_factory=dict)  # catalog id -> local id
+    # Catalog conflicts the user answered "keep mine", by catalog mapping version.
+    kept_conflicts: frozenset[tuple[str, str, int]] = frozenset()
 
     def product(self, product_id: str) -> Product | None:
         return self.products.get(product_id) or self.catalog_products.get(product_id)
@@ -159,6 +161,7 @@ class ProductStore:
         # Grocy links of catalog Products: the catalog has the Product, the
         # link is this installation's own.
         self._catalog_links_path = self.products_dir / "catalog_links.json"
+        self._kept_conflicts_path = self.products_dir / "kept_conflicts.json"
         self._meta_path = self.products_dir / "meta.json"
 
 
@@ -221,6 +224,9 @@ class ProductStore:
             catalogs=catalogs,
             catalog_products=catalog_products,
             aliases=aliases,
+            kept_conflicts=frozenset(
+                (k["retailer"], k["name"], k["version"]) for k in _read_json(self._kept_conflicts_path, [])
+            ),
         )
 
 
@@ -294,6 +300,22 @@ class ProductStore:
         mappings[(retailer, name)] = mapping
         self._save_mappings(mappings)
         return mapping
+
+    def remove_mapping(self, retailer: str, name: str) -> None:
+        """Forgets the decision on a name, so the catalog decides it."""
+        mappings = self.all_mappings()
+        mappings.pop((retailer, name), None)
+        self._save_mappings(mappings)
+        reviews = self.all_split_reviews()
+        if reviews.pop((retailer, name), None) is not None:
+            _write_json(self._split_reviews_path, [r.model_dump(mode="json") for r in reviews.values()])
+
+    def keep_mine(self, retailer: str, name: str, version: int) -> None:
+        """Records that the user keeps their decision against this version of
+        the catalog's mapping. A later version is a new conflict."""
+        kept = [k for k in _read_json(self._kept_conflicts_path, []) if (k["retailer"], k["name"]) != (retailer, name)]
+        kept.append({"retailer": retailer, "name": name, "version": version})
+        _write_json(self._kept_conflicts_path, kept)
 
     def assign_line(self, receipt_id: str, index: int, *, name: str, product_id: str) -> LineAssignment:
         assignment = LineAssignment(

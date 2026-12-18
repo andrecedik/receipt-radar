@@ -41,11 +41,27 @@ export interface UndecidedName {
   last_price: string
 }
 
+/** One side of a catalog conflict: what a receipt name maps to. */
+export interface ConflictSide<P extends ProductSummary = ProductSummary> {
+  non_product: boolean
+  products: P[]
+}
+
+/** A name the user decided one way and the Product Catalog maps another. */
+export interface CatalogConflict {
+  retailer: string
+  name: string
+  version: number
+  mine: ConflictSide
+  catalog: ConflictSide<ProductSummary & { band: { min: string; max: string } | null }>
+}
+
 export interface PendingMappings {
   ambiguous: AmbiguousLine[]
   flagged: FlaggedName[]
   undecided: UndecidedName[]
   grocy_undecided: ProductSummary[]
+  conflicts: CatalogConflict[]
   count: number
 }
 
@@ -145,6 +161,15 @@ export function splitName(
 
 export function confirmSingle(retailer: string, name: string): Promise<DecisionResult> {
   return send("POST", "/api/mappings/splits", { retailer, name, confirm_single: true }, "Could not save the review.")
+}
+
+export function answerConflict(conflict: CatalogConflict, keep: "mine" | "catalog"): Promise<DecisionResult> {
+  return send(
+    "POST",
+    "/api/mappings/conflicts",
+    { retailer: conflict.retailer, name: conflict.name, version: conflict.version, keep },
+    "Could not save the choice.",
+  )
 }
 
 export function setGrocyLink(productId: string, choice: GrocyChoice): Promise<DecisionResult> {

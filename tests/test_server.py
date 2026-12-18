@@ -3,21 +3,26 @@
 import json
 
 import httpx
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from receipt_radar.catalog import CatalogStore
+from receipt_radar.catalog import CatalogStore, origin_hash
 
 from receipt_radar.grocy_client import GrocyLocation, GrocyProduct, GrocyQuantityUnit
 from receipt_radar.grocy_store import GrocyProductDefaults, GrocyStore
 from receipt_radar.models import LineItem, Receipt, Store
+from receipt_radar.platform_client import PlatformClient, sync
+from receipt_radar.submissions import Outbox
+from receipt_radar.product_resolution import resolve_receipt
 from receipt_radar.products import ProductStore
 from receipt_radar.server import create_app
 from receipt_radar.store import ReceiptStore
+
+from platform_stub import Platform
 
 CATALOG_FIXTURE = Path(__file__).parent / "fixtures" / "catalog" / "kaufland-v1.json"
 
@@ -665,3 +670,147 @@ def test_the_web_export_says_which_product_each_line_is(tmp_path):
         "implicit:Kaufland:Käse", "Käse", "implicit",
     )
     assert (lines[3]["product_key"], lines[3]["product_status"]) == (None, "non_product")
+
+
+# --- Mapping Submissions and catalog conflicts ------------------------------
+
+def _catalog_doc(version_bump: dict | None = None) -> dict:
+    doc = json.loads(CATALOG_FIXTURE.read_text("utf-8"))
+    for mapping in doc["mappings"]:
+        if version_bump and mapping["name"] in version_bump:
+            mapping["version"] = version_bump[mapping["name"]]
+    return doc
+
+
+def _platform_app(tmp_path, monkeypatch, platform=None, *, with_catalog=True):
+    monkeypatch.delenv("GROCY_URL", raising=False)
+    monkeypatch.delenv("GROCY_API_KEY", raising=False)
+    platform = platform or Platform()
+    if with_catalog:
+        CatalogStore(tmp_path / "data").save(_catalog_doc())
+    client = PlatformClient(
+        "https://platform.example", send_submissions=True, transport=httpx.MockTransport(platform.handler),
+    )
+    store = ReceiptStore(data_dir=tmp_path / "data")
+    app = create_app(store, web_dir=tmp_path / "web", platform_client=client)
+    return TestClient(app), store, client
+
+
+def _queued(tmp_path) -> list[dict]:
+    return [e.submission.model_dump(mode="json", exclude_none=True) for e in Outbox(tmp_path / "data").entries()]
+
+
+def test_deciding_a_name_the_catalog_lacks_queues_one_submission(tmp_path, monkeypatch):
+    client, store, _pc = _platform_app(tmp_path, monkeypatch)
+    store.save(_receipt("r1", [_item("Bio Bananen", "1.29"), _item("Toffifee", "1.99")]))
+
+    client.post("/api/mappings", json={
+        "retailer": "Kaufland", "name": "Bio Bananen", "product": {"new_product": {"name": "Bio Bananen 1 kg"}},
+    })
+    res = client.post("/api/mappings", json={
+        "retailer": "Kaufland", "name": "Toffifee", "product": {"product_id": "p-toffifee-125g"},
+    })
+
+    assert res.status_code == 200
+    [queued] = _queued(tmp_path)
+    assert (queued["name"], queued["price"], queued["product"]["name"]) == ("Bio Bananen", "1.29", "Bio Bananen 1 kg")
+    assert queued["product"]["local_id"].startswith("local-")
+
+
+def test_without_a_platform_decisions_queue_nothing(tmp_path, monkeypatch):
+    monkeypatch.delenv("RECEIPT_RADAR_PLATFORM_URL", raising=False)
+    client, store, _gs = _grocy_client_app(tmp_path, monkeypatch=monkeypatch)
+    store.save(_receipt_with_one_item("r1", "Bio Bananen", "1.29"))
+
+    client.post("/api/mappings", json={"retailer": "Kaufland", "name": "Bio Bananen", "non_product": True})
+
+    assert _queued(tmp_path) == []
+
+
+def test_an_answer_outside_the_catalog_band_queues_a_submission(tmp_path, monkeypatch):
+    client, store, _pc = _platform_app(tmp_path, monkeypatch)
+    store.save(_receipt_with_one_item("r1", "Milka Haselnuss", "1.99"))
+    [line] = client.get("/api/mappings/pending").json()["ambiguous"]
+    assert [c["id"] for c in line["candidates"]] == ["p-milka-haselnuss-100g", "p-milka-maxx-haselnuss"]
+
+    client.post("/api/mappings/lines", json={
+        "receipt_id": "r1", "index": 0, "product": {"product_id": "p-milka-haselnuss-100g"},
+    })
+
+    [queued] = _queued(tmp_path)
+    assert (queued["name"], queued["price"], queued["product"]) == (
+        "Milka Haselnuss", "1.99", {"catalog_id": "p-milka-haselnuss-100g"},
+    )
+
+
+def _decide_toffifee_my_way(client, store):
+    store.save(_receipt_with_one_item("r1", "Toffifee", "4.79"))
+    client.post("/api/mappings", json={
+        "retailer": "Kaufland", "name": "Toffifee", "product": {"new_product": {"name": "Toffifee 375 g"}},
+    })
+
+
+def test_a_catalog_conflict_is_listed_with_both_mappings(tmp_path, monkeypatch):
+    client, store, _pc = _platform_app(tmp_path, monkeypatch)
+    _decide_toffifee_my_way(client, store)
+
+    pending = client.get("/api/mappings/pending").json()
+
+    [conflict] = pending["conflicts"]
+    assert (conflict["name"], conflict["version"]) == ("Toffifee", 1)
+    assert [p["name"] for p in conflict["mine"]["products"]] == ["Toffifee 375 g"]
+    assert [p["name"] for p in conflict["catalog"]["products"]] == ["Toffifee 125 g"]
+    assert pending["count"] == 1
+
+
+def test_taking_the_catalogs_mapping_removes_the_user_decision_and_the_conflict(tmp_path, monkeypatch):
+    client, store, _pc = _platform_app(tmp_path, monkeypatch)
+    _decide_toffifee_my_way(client, store)
+
+    res = client.post("/api/mappings/conflicts", json={
+        "retailer": "Kaufland", "name": "Toffifee", "version": 1, "keep": "catalog",
+    })
+
+    assert res.status_code == 200
+    assert ("Kaufland", "Toffifee") not in _products(tmp_path).all_mappings()
+    assert client.get("/api/mappings/pending").json()["conflicts"] == []
+
+
+def test_a_kept_decision_stays_quiet_until_the_catalog_entry_changes(tmp_path, monkeypatch):
+    client, store, _pc = _platform_app(tmp_path, monkeypatch)
+    _decide_toffifee_my_way(client, store)
+
+    client.post("/api/mappings/conflicts", json={"retailer": "Kaufland", "name": "Toffifee", "version": 1, "keep": "mine"})
+    CatalogStore(tmp_path / "data").save(_catalog_doc())
+    assert client.get("/api/mappings/pending").json()["conflicts"] == []
+
+    CatalogStore(tmp_path / "data").save(_catalog_doc({"Toffifee": 2}))
+    assert [c["version"] for c in client.get("/api/mappings/pending").json()["conflicts"]] == [2]
+    assert ("Kaufland", "Toffifee") in _products(tmp_path).all_mappings()
+
+
+def test_a_decision_travels_to_the_platform_and_comes_back_as_an_alias(tmp_path, monkeypatch):
+    platform = Platform()
+    client, store, platform_client = _platform_app(tmp_path, monkeypatch, platform, with_catalog=False)
+    store.save(_receipt("r1", [_item("Bio Bananen", "1.29")]))
+    client.post("/api/mappings", json={
+        "retailer": "Kaufland", "name": "Bio Bananen", "product": {"new_product": {"name": "Bio Bananen 1 kg"}},
+    })
+    later = datetime.now() + timedelta(days=15)
+
+    sync(tmp_path / "data", store.all(), platform_client, now=later)
+    [sent] = platform.received
+    doc = _catalog_doc()
+    doc["catalog_version"] = "2027-01-11.1"
+    doc["products"].append({"id": "p-bio-bananen", "name": "Bio Bananen", "origins": [origin_hash(sent["product"]["local_id"])]})
+    doc["mappings"].append({"name": "Bio Bananen", "version": 1, "products": [{"product_id": "p-bio-bananen"}]})
+    doc["mappings"].append({"name": "Bananen Bio", "version": 1, "products": [{"product_id": "p-bio-bananen"}]})
+    platform.catalogs["kaufland"] = doc
+    sync(tmp_path / "data", store.all(), platform_client, now=later)
+    store.save(_receipt("r2", [_item("Bananen Bio", "1.35")], day=28))
+
+    state = _products(tmp_path).snapshot()
+    [line] = resolve_receipt(store.load("r2"), state)
+    assert line.product_key == sent["product"]["local_id"]
+    assert client.get("/api/mappings/pending").json()["conflicts"] == []
+    assert _queued(tmp_path) == []

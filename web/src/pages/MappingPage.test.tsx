@@ -41,8 +41,24 @@ function product(overrides: Partial<ProductSummary>): ProductSummary {
 }
 
 function pending(overrides: Partial<PendingMappings> = {}): PendingMappings {
-  return { ambiguous: [], flagged: [], undecided: [], grocy_undecided: [], count: 0, ...overrides }
+  return { ambiguous: [], flagged: [], undecided: [], grocy_undecided: [], conflicts: [], count: 0, ...overrides }
 }
+
+const TOFFIFEE_CONFLICT = pending({
+  conflicts: [
+    {
+      retailer: "Kaufland",
+      name: "Toffifee",
+      version: 2,
+      mine: { non_product: false, products: [product({ id: "local-9", name: "Toffifee 375 g" })] },
+      catalog: {
+        non_product: false,
+        products: [{ ...product({ id: "p-toffifee-125g", name: "Toffifee 125 g", origin: "catalog" }), band: null }],
+      },
+    },
+  ],
+  count: 1,
+})
 
 const MILCH = pending({ undecided: [{ retailer: "Kaufland", name: "Milch", purchases: 3, last_price: "1.19" }], count: 1 })
 
@@ -324,5 +340,25 @@ describe("MappingPage", () => {
 
     await waitFor(() => expect(screen.getByText("No receipts from Kaufland.")).toBeTruthy())
     expect(screen.getByText("Milch")).toBeTruthy()
+  })
+
+  it.each([
+    ["Keep mine", "mine"],
+    ["Take the catalog's", "catalog"],
+  ])("answers a catalog conflict with %s", async (label, keep) => {
+    mockFetch({
+      "GET /api/mappings/pending": [TOFFIFEE_CONFLICT, pending()],
+      "GET /api/grocy/settings": grocy(false),
+      "GET /api/products": [],
+      "POST /api/mappings/conflicts": { pushed_receipt_ids: [] },
+    })
+    render(<MappingPage />, { wrapper: MemoryRouter })
+    await waitFor(() => expect(screen.getByText("Toffifee 375 g")).toBeTruthy())
+    expect(screen.getByText("Toffifee 125 g")).toBeTruthy()
+
+    fireEvent.click(screen.getByRole("button", { name: `${label} for "Toffifee"` }))
+
+    await waitFor(() => expect(screen.queryByText("Toffifee 375 g")).toBeNull())
+    expect(postedBody("/api/mappings/conflicts")).toEqual({ retailer: "Kaufland", name: "Toffifee", version: 2, keep })
   })
 })
