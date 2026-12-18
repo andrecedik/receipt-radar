@@ -76,14 +76,18 @@ def extract_offers(html: str) -> list[Offer]:
             continue
         if not isinstance(data, dict) or data.get("component") != "OfferTemplate":
             continue
-        for cycle in data["props"]["offerData"]["cycles"]:
-            for category in cycle["categories"]:
-                for raw in category["offers"]:
-                    if raw.get("klNr") in offers:
-                        continue
-                    offer = _offer(raw)
-                    if offer is not None:
-                        offers[offer.number] = offer
+        try:
+            raws = [raw for cycle in data["props"]["offerData"]["cycles"]
+                    for category in cycle["categories"] for raw in category["offers"]]
+        except (KeyError, TypeError):
+            continue
+        for raw in raws:
+            try:
+                offer = _offer(raw)
+            except (AttributeError, KeyError, TypeError, ValueError):
+                continue  # one malformed offer costs only that offer
+            if offer is not None:
+                offers.setdefault(offer.number, offer)
     if not offers:
         raise OfferPageError("The Kaufland page had no offers; its layout may have changed.")
     return list(offers.values())

@@ -304,6 +304,7 @@ def offer_verdicts(
             )
             add(key, price, comparable=fits)
 
+    for key in covered:
         offered = _catalog_product(key, state)
         if offered is None or offered.product_line_id is None:
             continue

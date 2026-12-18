@@ -2,6 +2,7 @@
 Offer term). Uses a trimmed copy of the public offers page -- never the live
 site."""
 
+import json
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -53,6 +54,25 @@ def test_an_offer_without_a_title_keeps_its_subtitle():
 def test_a_page_without_offer_data_is_a_clear_error():
     with pytest.raises(OfferPageError, match="no offers"):
         extract_offers("<html><body><script>window.SSR = {}; window.SSR['x'] = {\"component\": \"Breadcrumb\"}</script></body></html>")
+
+
+def _page(props: dict) -> str:
+    block = json.dumps({"component": "OfferTemplate", "props": props})
+    return f"<html><body><script>window.SSR['offers'] = {block}</script></body></html>"
+
+
+def test_offer_data_in_another_shape_is_a_clear_error():
+    with pytest.raises(OfferPageError, match="no offers"):
+        extract_offers(_page({"offers": []}))
+
+
+def test_a_malformed_offer_is_skipped_and_the_rest_are_kept():
+    good = {"klNr": "00809040", "formattedPrice": "1.99", "salesFrom": "2026-12-14", "salesTo": "2026-12-19"}
+    broken = [{"formattedPrice": "0.99", "salesFrom": "2026-12-14", "salesTo": "2026-12-19"},
+              {**good, "klNr": "1", "salesFrom": "next week"}, "not an offer"]
+    page = _page({"offerData": {"cycles": [{"categories": [{"offers": [*broken, good]}]}]}})
+
+    assert [o.number for o in extract_offers(page)] == ["00809040"]
 
 
 def test_the_store_is_chosen_by_cookie():

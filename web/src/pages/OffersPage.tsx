@@ -67,18 +67,23 @@ function JudgedRow({ offer }: { offer: JudgedOffer }) {
   )
 }
 
-function ConfirmRow({ item, onAnswer }: { item: OfferToConfirm; onAnswer: (keys: string[]) => Promise<void> }) {
+function ConfirmRow({ item, locked, onAnswer }: {
+  item: OfferToConfirm
+  locked: boolean
+  onAnswer: (keys: string[]) => Promise<void>
+}) {
   const [chosen, setChosen] = useState<Set<string>>(new Set())
-  const [busy, setBusy] = useState(false)
+  const [pending, setPending] = useState(false)
+  const busy = pending || locked
   const [error, setError] = useState<string | null>(null)
   const label = `${item.offer.title} ${item.offer.subtitle}`.trim()
 
   const answer = (keys: string[]) => {
-    setBusy(true)
+    setPending(true)
     setError(null)
     onAnswer(keys)
       .catch((err) => setError(errorText(err, "Could not save the answer.")))
-      .finally(() => setBusy(false))
+      .finally(() => setPending(false))
   }
 
   const toggle = (key: string) =>
@@ -131,8 +136,13 @@ const CARD_CHOICES: { value: CardSetting; label: string }[] = [
   { value: "no", label: "I don't have one" },
 ]
 
-function CardSettingRow({ state, onChange }: { state: OffersState; onChange: (s: CardSetting) => Promise<void> }) {
+function CardSettingRow({ state, locked, onChange }: {
+  state: OffersState
+  locked: boolean
+  onChange: (s: CardSetting) => Promise<void>
+}) {
   const { setting, detected, active } = state.loyalty_card
+  const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   return (
     <div className="flex flex-col gap-2 text-sm">
@@ -144,9 +154,13 @@ function CardSettingRow({ state, onChange }: { state: OffersState; onChange: (s:
             size="sm"
             variant={setting === c.value ? "default" : "outline"}
             aria-pressed={setting === c.value}
+            disabled={pending || locked}
             onClick={() => {
+              setPending(true)
               setError(null)
-              onChange(c.value).catch((err) => setError(errorText(err, "Could not save the card setting.")))
+              onChange(c.value)
+                .catch((err) => setError(errorText(err, "Could not save the card setting.")))
+                .finally(() => setPending(false))
             }}
           >
             {c.label}
@@ -217,7 +231,7 @@ export function OffersPage() {
               </Button>
             </div>
           )}
-          <CardSettingRow state={state} onChange={(s) => applyIfLatest(setCardSetting(s))} />
+          <CardSettingRow state={state} locked={fetching} onChange={(s) => applyIfLatest(setCardSetting(s))} />
         </CardContent>
       </Card>
 
@@ -251,6 +265,7 @@ export function OffersPage() {
               <ConfirmRow
                 key={item.offer.number}
                 item={item}
+                locked={fetching}
                 onAnswer={(keys) => applyIfLatest(confirmOffer(item.offer.number, keys))}
               />
             ))}

@@ -164,6 +164,31 @@ describe("OffersPage", () => {
     expect((screen.getByRole("button", { name: "Fetch now" }) as HTMLButtonElement).disabled).toBe(true)
   })
 
+  it("keeps confirmations and the card setting locked until a fetch is back", async () => {
+    let answerFetch: (s: OffersState) => void = () => {}
+    const toConfirm = [{ offer: MERCI, candidates: [{ key: "local-2", name: "Merci", purchases: 2 }] }]
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        if (init?.method === "POST" && url === "/api/offers/fetch")
+          return new Promise((resolve) => {
+            answerFetch = (s) => resolve({ ok: true, json: async () => s })
+          })
+        return Promise.resolve({ ok: true, json: async () => state({ to_confirm: toConfirm }) })
+      }),
+    )
+    render(<OffersPage />)
+
+    const noneOfMine = (await screen.findByRole("button", { name: '"MERCI Vielfalt" is none of mine' })) as HTMLButtonElement
+    fireEvent.click(screen.getByRole("button", { name: "Fetch now" }))
+    expect(noneOfMine.disabled).toBe(true)
+    expect((screen.getByRole("button", { name: "I don't have one" }) as HTMLButtonElement).disabled).toBe(true)
+
+    answerFetch(state({ fetched_at: "2026-12-18T10:00:00", to_confirm: toConfirm }))
+    await screen.findByText(/fetched 18 Dec 2026, 10:00/)
+    expect(noneOfMine.disabled).toBe(false)
+  })
+
   it("saves the card setting", async () => {
     const fetchMock = mockApi({
       "GET /api/offers": [state()],
@@ -185,6 +210,12 @@ describe("offer verdict text", () => {
     const [other] = judged(MERCI, null, { comparable: false }).verdicts
     expect(describeVerdict(few)).toBe("Bought 1× here, too few to judge")
     expect(describeVerdict(other)).toBe("Other pack size, not comparable")
+  })
+
+  it("does not call a price at or above the usual one a discount", () => {
+    expect(describeVerdict(judged(MERCI, -3).verdicts[0])).toBe("Only 3% off (usually 1.79 €)")
+    expect(describeVerdict(judged(MERCI, 3).verdicts[0])).toBe("3% above usual (usually 1.79 €)")
+    expect(describeVerdict(judged(MERCI, 0.2).verdicts[0])).toBe("About the usual price (usually 1.79 €)")
   })
 
   it("ranks offers without a verdict last", () => {

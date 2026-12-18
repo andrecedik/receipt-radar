@@ -119,6 +119,17 @@ def test_a_confirmation_queues_coverage_with_number_and_products_only(tmp_path):
     assert "2026" not in json.dumps({k: v for k, v in sent.items() if k != "id"})
 
 
+def test_none_of_mine_covers_nothing_and_queues_nothing(tmp_path):
+    receipts, _ids = _milka_history(tmp_path)
+    state = ProductStore(tmp_path).snapshot()
+    offers, outbox = OfferStore(tmp_path), Outbox(tmp_path)
+
+    confirm(offers, _offer(), [], state, outbox=outbox)
+
+    assert covered_products(_offer(), state, offers.confirmations()) == []
+    assert outbox.entries() == []
+
+
 def test_a_card_discount_line_means_a_card_holder_unless_the_setting_says_no(tmp_path):
     with_card = [_receipt(1, [_item("Milka Haselnuss", "1.29"), _item("K Card Rabatt", "-0.30", tax_class=None)])]
     without = [_receipt(1, [_item("Milka Haselnuss", "1.29")])]
@@ -219,7 +230,7 @@ def test_history_from_another_store_does_not_count(tmp_path):
     assert v.verdict is None and v.purchases == 1
 
 
-def _ritter_catalog(tmp_path) -> None:
+def _ritter_catalog(tmp_path, *, edit=lambda doc: None) -> None:
     doc = json.loads(CATALOG.read_text("utf-8"))
     doc["product_lines"].append({"id": "pl-ritter-nuss", "name": "Ritter Sport Nuss"})
     doc["products"] += [
@@ -230,6 +241,7 @@ def _ritter_catalog(tmp_path) -> None:
     ]
     doc["mappings"].append({"name": "Ritter Sport Nuss", "version": 1, "products": [{"product_id": "p-ritter-nuss-100g"}]})
     doc["offer_coverage"].append({"offer_number": "02576472", "product_ids": ["p-ritter-nuss-250g"]})
+    edit(doc)
     CatalogStore(tmp_path).save(doc)
 
 
@@ -247,6 +259,23 @@ def test_another_pack_size_of_the_same_product_line_is_compared_per_unit(tmp_pat
     assert (v.product_key, v.per_unit, v.comparable) == ("p-ritter-nuss-100g", "100 g", True)
     assert v.compared_price == Decimal("1.196")
     assert v.verdict.label == "genuine"
+
+
+def test_every_pack_size_the_offer_covers_is_judged_at_the_offer_price(tmp_path):
+    def both_sizes(doc):
+        doc["mappings"].append({"name": "Ritter Sport Nuss Gross", "version": 1,
+                                "products": [{"product_id": "p-ritter-nuss-250g"}]})
+        doc["offer_coverage"][-1]["product_ids"] = ["p-ritter-nuss-250g", "p-ritter-nuss-100g"]
+
+    _ritter_catalog(tmp_path, edit=both_sizes)
+    receipts = _history("Ritter Sport Nuss", "1.49", "1.49", "1.69") + _history("Ritter Sport Nuss Gross", "3.49", "3.49")
+    state = ProductStore(tmp_path).snapshot()
+    offer = _offer(**{**RITTER_250, "unit": "je 100 - 250-g-Tafel"})
+
+    verdicts = offer_verdicts(offer, covered_products(offer, state, {}), purchases_at_store(receipts, state, STORE), state, card=False)
+
+    assert sorted((v.product_key, v.compared_price, v.per_unit) for v in verdicts) == [
+        ("p-ritter-nuss-100g", Decimal("2.99"), None), ("p-ritter-nuss-250g", Decimal("2.99"), None)]
 
 
 def test_another_pack_size_without_catalog_data_is_not_comparable(tmp_path):

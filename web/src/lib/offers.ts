@@ -88,5 +88,7 @@ export function describeVerdict(v: OfferVerdict): string {
   const usual = `usually ${v.verdict.median_price} €`
   if (v.verdict.label === "genuine") return `${pct}% below usual (${usual})`
   if (v.verdict.label === "worse_than_usual") return `${pct}% above usual (${usual})`
-  return `Only ${pct}% off (${usual})`
+  if (pct === 0) return `About the usual price (${usual})`
+  if (v.verdict.percent_delta < 0) return `Only ${pct}% off (${usual})`
+  return `${pct}% above usual (${usual})`
 }
