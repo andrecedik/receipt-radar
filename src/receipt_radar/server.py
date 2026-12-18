@@ -165,7 +165,6 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        # The platform is off unless configured, and then nothing starts.
         stop = threading.Event()
         if platform_client is not None:
             threading.Thread(target=_sync_daily, args=(stop,), daemon=True).start()
@@ -285,8 +284,6 @@ def create_app(
         return product.id
 
     def _queue_submissions(names: set[tuple[str, str]]) -> None:
-        # Only with the platform configured: off, the app behaves as if it
-        # didn't exist. Decisions made meanwhile are checked at its first sync.
         if platform_client is not None:
             queue_decisions(Outbox(store.data_dir), store.all(), product_store.snapshot(), names)
 
@@ -502,7 +499,6 @@ def create_app(
     @app.put("/api/products/{product_id}/grocy-link")
     def change_grocy_link(product_id: str, body: _GrocyLinkChange) -> dict:
         _require_grocy()
-        # A catalog Product can't be edited here, but its Grocy link is ours.
         product = product_store.snapshot().product(product_id)
         if product is None:
             raise HTTPException(404, detail="Product not found.")

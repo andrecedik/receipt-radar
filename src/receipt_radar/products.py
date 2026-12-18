@@ -13,8 +13,6 @@ Product Catalogs (catalog.py).
 
 from __future__ import annotations
 
-import json
-import os
 import uuid
 from collections import Counter
 from dataclasses import dataclass, field
@@ -26,6 +24,7 @@ from typing import Literal
 from pydantic import BaseModel
 
 from .catalog import Catalog, CatalogMapping, CatalogStore, origin_hash
+from .json_files import read_json, write_json
 from .store import default_data_dir
 
 DecidedBy = Literal["user", "migration"]
@@ -105,6 +104,7 @@ class ProductState:
     # those that are one of its own local Products are left out.
     catalog_products: dict[str, Product] = field(default_factory=dict)
     aliases: dict[str, str] = field(default_factory=dict)  # catalog id -> local id
+    catalog_mappings: dict[NameKey, CatalogMapping] = field(default_factory=dict)
     # Catalog conflicts the user answered "keep mine", by catalog mapping version.
     kept_conflicts: frozenset[tuple[str, str, int]] = frozenset()
 
@@ -112,8 +112,7 @@ class ProductState:
         return self.products.get(product_id) or self.catalog_products.get(product_id)
 
     def catalog_mapping(self, retailer: str, name: str) -> CatalogMapping | None:
-        catalog = self.catalogs.get(retailer)
-        return catalog.mapping(name) if catalog else None
+        return self.catalog_mappings.get((retailer, name))
 
     def canonical_id(self, product_id: str) -> str:
         """A catalog Product that came from one of this installation's own
@@ -122,7 +121,6 @@ class ProductState:
 
 
 def _aliases(catalogs: dict[str, Catalog], local_ids) -> dict[str, str]:
-    # An origin listed on more than one catalog Product proves nothing.
     by_hash = {origin_hash(pid): pid for pid in local_ids}
     listed = Counter(h for c in catalogs.values() for p in c.products for h in set(p.origins))
     aliases = {}
@@ -135,20 +133,6 @@ def _aliases(catalogs: dict[str, Catalog], local_ids) -> dict[str, str]:
     return aliases
 
 
-def _write_json(path: Path, data) -> None:
-    # Write to a sibling file and rename, so a crash never leaves half a
-    # JSON file behind for the next start to choke on.
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, path)
-
-
-def _read_json(path: Path, default):
-    if not path.exists():
-        return default
-    return json.loads(path.read_text("utf-8"))
-
-
 class ProductStore:
     def __init__(self, data_dir: Path | None = None) -> None:
         self.data_dir = data_dir or default_data_dir()
@@ -158,18 +142,16 @@ class ProductStore:
         self._mappings_path = self.products_dir / "mappings.json"
         self._assignments_path = self.products_dir / "assignments.json"
         self._split_reviews_path = self.products_dir / "split_reviews.json"
-        # Grocy links of catalog Products: the catalog has the Product, the
-        # link is this installation's own.
         self._catalog_links_path = self.products_dir / "catalog_links.json"
         self._kept_conflicts_path = self.products_dir / "kept_conflicts.json"
         self._meta_path = self.products_dir / "meta.json"
 
 
     def schema_version(self) -> int:
-        return _read_json(self._meta_path, {}).get("schema_version", 0)
+        return read_json(self._meta_path, {}).get("schema_version", 0)
 
     def set_schema_version(self, version: int) -> None:
-        _write_json(self._meta_path, {"schema_version": version})
+        write_json(self._meta_path, {"schema_version": version})
 
     def clear(self) -> None:
         """Removes every Product and Product Mapping."""
@@ -178,26 +160,26 @@ class ProductStore:
 
 
     def all_products(self) -> dict[str, Product]:
-        raw = _read_json(self._products_path, [])
+        raw = read_json(self._products_path, [])
         return {p["id"]: Product.model_validate(p) for p in raw}
 
     def get_product(self, product_id: str) -> Product | None:
         return self.all_products().get(product_id)
 
     def all_mappings(self) -> dict[NameKey, Mapping]:
-        raw = _read_json(self._mappings_path, [])
+        raw = read_json(self._mappings_path, [])
         return {(m["retailer"], m["name"]): Mapping.model_validate(m) for m in raw}
 
     def all_assignments(self) -> dict[LineKey, LineAssignment]:
-        raw = _read_json(self._assignments_path, [])
+        raw = read_json(self._assignments_path, [])
         return {(a["receipt_id"], a["index"]): LineAssignment.model_validate(a) for a in raw}
 
     def all_split_reviews(self) -> dict[NameKey, SplitReview]:
-        raw = _read_json(self._split_reviews_path, [])
+        raw = read_json(self._split_reviews_path, [])
         return {(s["retailer"], s["name"]): SplitReview.model_validate(s) for s in raw}
 
     def _catalog_links(self) -> dict[str, dict]:
-        return {link["product_id"]: link for link in _read_json(self._catalog_links_path, [])}
+        return {link["product_id"]: link for link in read_json(self._catalog_links_path, [])}
 
     def snapshot(self) -> ProductState:
         products = self.all_products()
@@ -224,17 +206,20 @@ class ProductStore:
             catalogs=catalogs,
             catalog_products=catalog_products,
             aliases=aliases,
+            catalog_mappings={
+                (retailer, m.name): m for retailer, catalog in catalogs.items() for m in catalog.mappings
+            },
             kept_conflicts=frozenset(
-                (k["retailer"], k["name"], k["version"]) for k in _read_json(self._kept_conflicts_path, [])
+                (k["retailer"], k["name"], k["version"]) for k in read_json(self._kept_conflicts_path, [])
             ),
         )
 
 
     def _save_products(self, products: dict[str, Product]) -> None:
-        _write_json(self._products_path, [p.model_dump(mode="json") for p in products.values()])
+        write_json(self._products_path, [p.model_dump(mode="json") for p in products.values()])
 
     def _save_mappings(self, mappings: dict[NameKey, Mapping]) -> None:
-        _write_json(self._mappings_path, [m.model_dump(mode="json") for m in mappings.values()])
+        write_json(self._mappings_path, [m.model_dump(mode="json") for m in mappings.values()])
 
     def create_product(
         self,
@@ -272,7 +257,7 @@ class ProductStore:
         links[product_id] = {
             "product_id": product_id, "grocy_product_id": grocy_product_id, "not_in_grocy": not_in_grocy,
         }
-        _write_json(self._catalog_links_path, list(links.values()))
+        write_json(self._catalog_links_path, list(links.values()))
 
     def link_grocy(self, product_id: str, grocy_product_id: int) -> None:
         self._set_grocy_link(product_id, grocy_product_id, False)
@@ -308,14 +293,14 @@ class ProductStore:
         self._save_mappings(mappings)
         reviews = self.all_split_reviews()
         if reviews.pop((retailer, name), None) is not None:
-            _write_json(self._split_reviews_path, [r.model_dump(mode="json") for r in reviews.values()])
+            write_json(self._split_reviews_path, [r.model_dump(mode="json") for r in reviews.values()])
 
     def keep_mine(self, retailer: str, name: str, version: int) -> None:
         """Records that the user keeps their decision against this version of
         the catalog's mapping. A later version is a new conflict."""
-        kept = [k for k in _read_json(self._kept_conflicts_path, []) if (k["retailer"], k["name"]) != (retailer, name)]
+        kept = [k for k in read_json(self._kept_conflicts_path, []) if (k["retailer"], k["name"]) != (retailer, name)]
         kept.append({"retailer": retailer, "name": name, "version": version})
-        _write_json(self._kept_conflicts_path, kept)
+        write_json(self._kept_conflicts_path, kept)
 
     def assign_line(self, receipt_id: str, index: int, *, name: str, product_id: str) -> LineAssignment:
         assignment = LineAssignment(
@@ -324,13 +309,13 @@ class ProductStore:
         )
         assignments = self.all_assignments()
         assignments[(receipt_id, index)] = assignment
-        _write_json(self._assignments_path, [a.model_dump(mode="json") for a in assignments.values()])
+        write_json(self._assignments_path, [a.model_dump(mode="json") for a in assignments.values()])
         return assignment
 
     def _save_split_review(self, review: SplitReview) -> None:
         reviews = self.all_split_reviews()
         reviews[(review.retailer, review.name)] = review
-        _write_json(self._split_reviews_path, [r.model_dump(mode="json") for r in reviews.values()])
+        write_json(self._split_reviews_path, [r.model_dump(mode="json") for r in reviews.values()])
 
     def split_name(
         self, retailer: str, name: str, *, product_ids: list[str], boundaries: list[Decimal]

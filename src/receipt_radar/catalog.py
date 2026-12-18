@@ -10,8 +10,6 @@ Downloaded catalogs are kept one file per retailer under
 from __future__ import annotations
 
 import hashlib
-import json
-import os
 import re
 from decimal import Decimal
 from pathlib import Path
@@ -19,6 +17,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ValidationError, model_validator
 
+from .json_files import write_json
 from .store import default_data_dir
 
 FORMAT_VERSION = 1
@@ -179,12 +178,7 @@ class CatalogStore:
         catalog with it. A document that fails validation changes nothing."""
         catalog = parse_catalog(doc)
         self.catalog_dir.mkdir(parents=True, exist_ok=True)
-        path = self.catalog_dir / f"{retailer_slug(catalog.retailer)}.json"
-        tmp = path.with_suffix(".json.tmp")
-        tmp.write_text(
-            json.dumps(catalog.model_dump(mode="json"), indent=2, ensure_ascii=False), encoding="utf-8",
-        )
-        os.replace(tmp, path)
+        write_json(self.catalog_dir / f"{retailer_slug(catalog.retailer)}.json", catalog.model_dump(mode="json"))
         return catalog
 
     def load_all(self) -> dict[str, Catalog]:

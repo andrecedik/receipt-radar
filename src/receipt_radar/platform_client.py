@@ -16,12 +16,14 @@ import os
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from typing import Literal
 
 import httpx
 
 from .catalog import FORMAT_VERSION, CatalogStore, Submission, retailer_slug
 from .models import Receipt
-from .products import ProductStore, _read_json, _write_json
+from .json_files import read_json, write_json
+from .products import ProductStore
 from .submissions import Outbox, queue_decisions
 
 log = logging.getLogger(__name__)
@@ -70,7 +72,7 @@ class PlatformClient:
 
 @dataclass
 class SyncReport:
-    status: str  # "off" or "done"
+    status: Literal["off", "done"]
     updated: list[str] = field(default_factory=list)  # retailers with a new catalog
     sent: int = 0
     errors: list[str] = field(default_factory=list)
@@ -82,11 +84,11 @@ def _installation_path(data_dir: Path) -> Path:
 
 def _installation_key(data_dir: Path, client: PlatformClient) -> str:
     path = _installation_path(data_dir)
-    stored = _read_json(path, {})
+    stored = read_json(path, {})
     if "installation_key" not in stored:
         path.parent.mkdir(parents=True, exist_ok=True)
         stored = {"installation_key": client.request_installation_key()}
-        _write_json(path, stored)
+        write_json(path, stored)
     return stored["installation_key"]
 
 
@@ -95,11 +97,11 @@ def _queue_stored_decisions_once(data_dir: Path, receipts: list[Receipt]) -> Non
     # above all, are checked once against the freshly downloaded catalogs.
     # The first installation's decisions seed an empty catalog this way.
     path = _installation_path(data_dir)
-    stored = _read_json(path, {})
+    stored = read_json(path, {})
     if stored.get("decisions_checked"):
         return
     queue_decisions(Outbox(data_dir), receipts, ProductStore(data_dir).snapshot())
-    _write_json(path, {**stored, "decisions_checked": True})
+    write_json(path, {**stored, "decisions_checked": True})
 
 
 def _error(report: SyncReport, message: str) -> None:
@@ -129,7 +131,7 @@ def sync(data_dir: Path, receipts: list[Receipt], client: PlatformClient | None,
             if doc is not None:
                 catalogs.save(doc)
                 report.updated.append(retailer)
-        except (httpx.HTTPError, ValueError) as exc:  # ValueError covers an unreadable document
+        except (httpx.HTTPError, ValueError) as exc:
             _error(report, f"Kept the current {retailer} catalog: {exc}")
 
     if not report.errors:

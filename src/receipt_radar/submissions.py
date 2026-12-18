@@ -23,7 +23,8 @@ from pydantic import BaseModel
 from .catalog import MappingSubmission, ProductRef, Submission
 from .models import Receipt
 from .product_resolution import resolve_receipt
-from .products import ProductState, _read_json, _write_json
+from .json_files import read_json, write_json
+from .products import ProductState
 
 # Each submission waits a random 1 to 14 days, so the new names from one
 # receipt don't reach the platform together within a day of the purchase,
@@ -51,11 +52,11 @@ class Outbox:
         self._path = data_dir / "platform" / "outbox.json"
 
     def entries(self) -> list[OutboxEntry]:
-        return [OutboxEntry.model_validate(e) for e in _read_json(self._path, [])]
+        return [OutboxEntry.model_validate(e) for e in read_json(self._path, [])]
 
     def _save(self, entries: list[OutboxEntry]) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        _write_json(self._path, [e.model_dump(mode="json", exclude_none=True) for e in entries])
+        write_json(self._path, [e.model_dump(mode="json", exclude_none=True) for e in entries])
 
     def queue(self, submission: Submission, now: datetime | None = None) -> None:
         """Queues a submission unless the same proposal is already waiting."""
@@ -92,10 +93,10 @@ class Outbox:
 def product_ref(product_id: str, state: ProductState) -> ProductRef:
     """How a submission names a Product: by catalog id when the catalog
     has it, including a local Product the catalog took over."""
-    catalog_id = next((c for c, local in state.aliases.items() if local == product_id), None)
     product = state.product(product_id)
     if product.origin == "catalog":
-        catalog_id = product_id
+        return ProductRef(catalog_id=product_id)
+    catalog_id = next((c for c, local in state.aliases.items() if local == product_id), None)
     if catalog_id is not None:
         return ProductRef(catalog_id=catalog_id)
     return ProductRef(
@@ -139,13 +140,12 @@ def latest_decided_prices(
     latest: dict[DecisionKey, Decimal] = {}
     for r in sorted(receipts, key=lambda r: r.purchased_at):
         for line in resolve_receipt(r, state):
-            if line.source not in ("user", "migration") or line.effective_unit_price is None:
+            if line.source not in ("user", "migration") or line.status not in ("decided", "non_product"):
                 continue
             if names is not None and (r.store.name, line.name) not in names:
                 continue
             product_id = line.product_key if line.status == "decided" else None
-            if line.status in ("decided", "non_product"):
-                latest[(r.store.name, line.name, product_id)] = line.effective_unit_price
+            latest[(r.store.name, line.name, product_id)] = line.effective_unit_price
     return latest
 
 
