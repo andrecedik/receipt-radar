@@ -9,7 +9,15 @@ from pathlib import Path
 
 from receipt_radar.catalog import CatalogStore
 from receipt_radar.models import LineItem, Receipt, Store
-from receipt_radar.offers import OfferStore, candidates, confirm, covered_products, has_loyalty_card
+from receipt_radar.offers import (
+    OfferStore,
+    candidates,
+    confirm,
+    covered_products,
+    has_loyalty_card,
+    offer_verdicts,
+    purchases_at_store,
+)
 from receipt_radar.offers_kaufland import Offer
 from receipt_radar.products import ProductStore
 from receipt_radar.submissions import Outbox
@@ -62,7 +70,7 @@ def test_a_multi_variety_offer_proposes_the_users_matching_products(tmp_path):
     receipts, ids = _milka_history(tmp_path)
     state = ProductStore(tmp_path).snapshot()
 
-    proposed = candidates(_offer(), receipts, state)
+    proposed = candidates(_offer(), purchases_at_store(receipts, state, STORE), state)
 
     assert sorted(proposed) == sorted(ids)
 
@@ -82,7 +90,7 @@ def test_an_offer_with_no_plausible_candidate_asks_nothing(tmp_path):
     state = ProductStore(tmp_path).snapshot()
     wine = _offer(number="01111111", title="CHÂTEAU", subtitle="Franz. Rotwein", unit="je 0,75-l-Fl.", price="4.99")
 
-    assert candidates(wine, receipts, state) == []
+    assert candidates(wine, purchases_at_store(receipts, state, STORE), state) == []
 
 
 def test_a_confirmation_no_longer_applies_when_the_number_returns_for_another_product(tmp_path):
@@ -129,7 +137,7 @@ def test_a_confirmed_undecided_name_follows_its_later_decision(tmp_path):
     receipts = [_receipt(1, [_item("Merci Vielfalt", "4.59")])]
     products = ProductStore(tmp_path)
     merci = _offer(number="02502581", title="MERCI", subtitle="Vielfalt oder Selection", price="2.99")
-    [undecided] = candidates(merci, receipts, products.snapshot())
+    [undecided] = candidates(merci, purchases_at_store(receipts, products.snapshot(), STORE), products.snapshot())
     confirm(OfferStore(tmp_path), merci, [undecided], products.snapshot(), outbox=Outbox(tmp_path))
     assert Outbox(tmp_path).entries() == []  # an undecided name isn't a Product the platform could know
 
@@ -137,3 +145,236 @@ def test_a_confirmed_undecided_name_follows_its_later_decision(tmp_path):
     products.decide_mapping("Kaufland", "Merci Vielfalt", decided_by="user", product_ids=[product.id])
 
     assert covered_products(merci, products.snapshot(), OfferStore(tmp_path).confirmations()) == [product.id]
+
+
+# --- Offer verdicts ----------------------------------------------------------
+
+def _decided(data_dir, name: str, product_name: str, pack_size: str | None = None) -> str:
+    products = ProductStore(data_dir)
+    product = products.create_product(
+        product_name, origin="user",
+        pack_size_value=Decimal(pack_size) if pack_size else None, pack_size_unit="g" if pack_size else None,
+    )
+    products.decide_mapping("Kaufland", name, decided_by="user", product_ids=[product.id])
+    return product.id
+
+
+def _history(name: str, *prices: str, store=STORE) -> list[Receipt]:
+    return [_receipt(day + 1, [_item(name, price)], store=store) for day, price in enumerate(prices)]
+
+
+def _verdicts(offer, covered, receipts, data_dir, *, card=False):
+    state = ProductStore(data_dir).snapshot()
+    return offer_verdicts(offer, covered, purchases_at_store(receipts, state, STORE), state, card=card)
+
+
+def test_an_offer_well_below_the_usual_price_is_genuine(tmp_path):
+    merci = _decided(tmp_path, "Merci Vielfalt", "Merci Vielfalt 250 g")
+    receipts = _history("Merci Vielfalt", "4.49", "4.61", "4.79")
+    offer = _offer(number="02502581", title="MERCI", subtitle="Vielfalt oder Selection", price="2.99")
+
+    [v] = _verdicts(offer, [merci], receipts, tmp_path)
+
+    assert (v.product_key, v.compared_price, v.with_card) == (merci, Decimal("2.99"), False)
+    assert v.verdict.label == "genuine"
+    assert v.verdict.median_price == Decimal("4.61")
+    assert round(v.verdict.percent_delta) == -35
+
+
+def test_a_card_holder_is_judged_on_the_card_price(tmp_path):
+    wagner = _decided(tmp_path, "Wagner Big City", "Wagner Big City Pizza")
+    receipts = _history("Wagner Big City", "1.79", "1.79", "1.89")
+    offer = _offer(number="00809040", title="ORIGINAL WAGNER", subtitle="Die Backfrische oder Big City Pizza",
+                   price="1.99", card_price="1.66")
+
+    [regular] = _verdicts(offer, [wagner], receipts, tmp_path)
+    [card] = _verdicts(offer, [wagner], receipts, tmp_path, card=True)
+
+    assert (regular.compared_price, regular.verdict.label) == (Decimal("1.99"), "worse_than_usual")
+    assert (card.compared_price, card.with_card, card.verdict.label) == (Decimal("1.66"), True, "genuine")
+
+
+def test_history_from_another_store_does_not_count(tmp_path):
+    merci = _decided(tmp_path, "Merci Vielfalt", "Merci Vielfalt 250 g")
+    receipts = _history("Merci Vielfalt", "4.49") + _history("Merci Vielfalt", "4.61", "4.79", store="4193")
+    offer = _offer(number="02502581", title="MERCI", subtitle="Vielfalt oder Selection", price="2.99")
+
+    [v] = _verdicts(offer, [merci], receipts, tmp_path)
+
+    assert v.verdict is None and v.purchases == 1
+
+
+def _ritter_catalog(tmp_path) -> None:
+    doc = json.loads(CATALOG.read_text("utf-8"))
+    doc["product_lines"].append({"id": "pl-ritter-nuss", "name": "Ritter Sport Nuss"})
+    doc["products"] += [
+        {"id": "p-ritter-nuss-100g", "name": "Ritter Sport Nuss 100 g", "pack_size_value": "100",
+         "pack_size_unit": "g", "product_line_id": "pl-ritter-nuss"},
+        {"id": "p-ritter-nuss-250g", "name": "Ritter Sport Nuss 250 g", "pack_size_value": "250",
+         "pack_size_unit": "g", "product_line_id": "pl-ritter-nuss"},
+    ]
+    doc["mappings"].append({"name": "Ritter Sport Nuss", "version": 1, "products": [{"product_id": "p-ritter-nuss-100g"}]})
+    doc["offer_coverage"].append({"offer_number": "02576472", "product_ids": ["p-ritter-nuss-250g"]})
+    CatalogStore(tmp_path).save(doc)
+
+
+RITTER_250 = dict(number="02576472", title="RITTER SPORT", subtitle="Schokolade", unit="je 218 - 250-g-Tafel", price="2.99")
+
+
+def test_another_pack_size_of_the_same_product_line_is_compared_per_unit(tmp_path):
+    _ritter_catalog(tmp_path)
+    receipts = _history("Ritter Sport Nuss", "1.49", "1.49", "1.69")
+    state = ProductStore(tmp_path).snapshot()
+    offer = _offer(**RITTER_250)
+
+    [v] = offer_verdicts(offer, covered_products(offer, state, {}), purchases_at_store(receipts, state, STORE), state, card=False)
+
+    assert (v.product_key, v.per_unit, v.comparable) == ("p-ritter-nuss-100g", "100 g", True)
+    assert v.compared_price == Decimal("1.196")
+    assert v.verdict.label == "genuine"
+
+
+def test_another_pack_size_without_catalog_data_is_not_comparable(tmp_path):
+    ritter = _decided(tmp_path, "Ritter Sport Nuss", "Ritter Sport Nuss 100 g", pack_size="100")
+    receipts = _history("Ritter Sport Nuss", "1.49", "1.49", "1.69")
+
+    [v] = _verdicts(_offer(**RITTER_250), [ritter], receipts, tmp_path)
+
+    assert (v.product_key, v.comparable, v.verdict) == (ritter, False, None)
+
+
+def test_a_multi_variety_offer_gets_one_verdict_per_covered_product(tmp_path):
+    receipts, ids = _milka_history(tmp_path)
+    receipts += [_receipt(d, [_item(n, "1.29") for n in ("Milka Haselnuss", "Milka Alpenmilch", "Milka Noisette")])
+                 for d in (2, 3)]
+
+    verdicts = _verdicts(_offer(), ids, receipts, tmp_path)
+
+    assert sorted(v.product_key for v in verdicts) == sorted(ids)
+    assert {v.verdict.label for v in verdicts} == {"genuine"}
+
+
+# --- Offers API --------------------------------------------------------------
+
+from fastapi.testclient import TestClient  # noqa: E402
+from typer.testing import CliRunner  # noqa: E402
+
+from receipt_radar.cli import app as cli_app  # noqa: E402
+from receipt_radar.offers_kaufland import OfferPageError  # noqa: E402
+from receipt_radar.server import create_app  # noqa: E402
+from receipt_radar.store import ReceiptStore  # noqa: E402
+
+WAGNER = dict(number="00809040", title="ORIGINAL WAGNER", subtitle="Die Backfrische oder Big City Pizza",
+              unit="je 310 - 440-g-Packg.", price="1.99", card_price="1.66")
+
+
+class FakeKaufland:
+    def __init__(self, offers):
+        self.offers = offers
+        self.fail = False
+        self.stores = []
+
+    def __call__(self, store_number):
+        self.stores.append(store_number)
+        if self.fail:
+            raise OfferPageError("Could not load Kaufland's offers: 503")
+        return self.offers
+
+
+def _offers_app(tmp_path, monkeypatch, receipts, offers):
+    for var in ("GROCY_URL", "GROCY_API_KEY", "RECEIPT_RADAR_PLATFORM_URL"):
+        monkeypatch.delenv(var, raising=False)
+    data = tmp_path / "data"
+    store = ReceiptStore(data_dir=data)
+    for r in receipts:
+        store.save(r)
+    kaufland = FakeKaufland(offers)
+    return TestClient(create_app(store, web_dir=tmp_path / "web", offer_fetcher=kaufland)), kaufland, data
+
+
+def _wagner_receipts():
+    wagner = [_receipt(d, [_item("Wagner Big City", p)]) for d, p in ((1, "1.79"), (2, "1.79"), (3, "1.89"))]
+    card = _receipt(4, [_item("Milch", "1.09"), _item("K Card Rabatt", "-0.10", tax_class=None)])
+    return [*wagner, card]
+
+
+def test_fetching_shows_verdicts_for_the_store_of_the_newest_receipt(tmp_path, monkeypatch):
+    receipts = _wagner_receipts()
+    client, kaufland, data = _offers_app(tmp_path, monkeypatch, receipts, [_offer(**WAGNER)])
+    assert client.get("/api/offers").json()["fetched_at"] is None
+
+    res = client.post("/api/offers/fetch")
+
+    assert res.status_code == 200 and kaufland.stores == ["7930"]
+    body = res.json()
+    [waiting] = body["to_confirm"]
+    [candidate] = waiting["candidates"]
+    assert (waiting["offer"]["number"], candidate["name"], candidate["purchases"]) == ("00809040", "Wagner Big City", 3)
+
+    body = client.post("/api/offers/confirmations", json={"number": "00809040", "product_keys": [candidate["key"]]}).json()
+
+    assert body["to_confirm"] == []
+    [period] = body["periods"]
+    assert (period["sales_from"], period["sales_to"]) == ("2026-12-14", "2026-12-19")
+    [offer] = period["offers"]
+    [verdict] = offer["verdicts"]
+    assert (verdict["compared_price"], verdict["with_card"], verdict["verdict"]["label"]) == ("1.66", True, "genuine")
+    assert body["loyalty_card"] == {"setting": "detected", "detected": True, "active": True}
+
+
+def test_switching_the_card_off_judges_the_regular_price(tmp_path, monkeypatch):
+    client, _kaufland, _data = _offers_app(tmp_path, monkeypatch, _wagner_receipts(), [_offer(**WAGNER)])
+    client.post("/api/offers/fetch")
+    [candidate] = client.get("/api/offers").json()["to_confirm"][0]["candidates"]
+    client.post("/api/offers/confirmations", json={"number": "00809040", "product_keys": [candidate["key"]]})
+
+    body = client.put("/api/offers/loyalty-card", json={"setting": "no"}).json()
+
+    [verdict] = body["periods"][0]["offers"][0]["verdicts"]
+    assert (verdict["compared_price"], verdict["with_card"], verdict["verdict"]["label"]) == ("1.99", False, "worse_than_usual")
+    assert body["loyalty_card"] == {"setting": "no", "detected": True, "active": False}
+
+
+def test_a_failed_fetch_reports_the_error_and_keeps_the_last_offers(tmp_path, monkeypatch):
+    client, kaufland, _data = _offers_app(tmp_path, monkeypatch, _wagner_receipts(), [_offer(**WAGNER)])
+    client.post("/api/offers/fetch")
+    kaufland.fail = True
+
+    res = client.post("/api/offers/fetch")
+
+    assert res.status_code == 502 and "503" in res.json()["detail"]
+    assert client.get("/api/offers").json()["to_confirm"][0]["offer"]["number"] == "00809040"
+
+
+def test_without_kaufland_receipts_there_is_no_store_to_fetch(tmp_path, monkeypatch):
+    client, kaufland, _data = _offers_app(tmp_path, monkeypatch, [], [_offer(**WAGNER)])
+
+    res = client.post("/api/offers/fetch")
+
+    assert res.status_code == 409 and kaufland.stores == []
+    assert client.get("/api/offers").json()["store_number"] is None
+
+
+def test_confirming_an_unknown_offer_or_product_is_refused(tmp_path, monkeypatch):
+    client, _kaufland, _data = _offers_app(tmp_path, monkeypatch, _wagner_receipts(), [_offer(**WAGNER)])
+    client.post("/api/offers/fetch")
+
+    assert client.post("/api/offers/confirmations", json={"number": "999", "product_keys": []}).status_code == 404
+    assert client.post("/api/offers/confirmations", json={
+        "number": "00809040", "product_keys": ["local-not-bought-here"],
+    }).status_code == 422
+
+
+def test_the_cli_fetches_the_offers(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    store = ReceiptStore()
+    for r in _wagner_receipts():
+        store.save(r)
+    kaufland = FakeKaufland([_offer(**WAGNER)])
+    monkeypatch.setattr("receipt_radar.cli.fetch_offers", kaufland)
+
+    result = CliRunner().invoke(cli_app, ["offers", "fetch"])
+
+    assert result.exit_code == 0, result.output
+    assert "Fetched 1 offers for store 7930." in result.output
+    assert OfferStore(store.data_dir).latest().store_number == "7930"

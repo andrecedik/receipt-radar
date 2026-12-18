@@ -16,17 +16,20 @@ import re
 import threading
 import unicodedata
 import uuid
+from dataclasses import dataclass, field
 from datetime import date, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel
 
-from .catalog import OfferCoverageSubmission
+from .catalog import CatalogProduct, OfferCoverageSubmission
 from .json_files import read_json, write_json
 from .models import Receipt
 from .offers_kaufland import Offer
 from .product_resolution import resolve_receipt
+from .price_integrity import Verdict, judge
 from .products import ProductState
 from .submissions import Outbox, product_ref
 
@@ -156,33 +159,153 @@ def _tokens(text: str) -> set[str]:
     return {t for t in re.findall(r"[a-z]{2,}", text) if t not in _FILLER}
 
 
-def bought(receipts: list[Receipt], state: ProductState, retailer: str = RETAILER) -> dict[str, set[str]]:
-    """Each Product (or undecided name) the user bought at the retailer,
-    with the receipt names it was bought under."""
-    names: dict[str, set[str]] = {}
-    for r in receipts:
-        if r.store.name != retailer:
+@dataclass
+class StorePurchases:
+    """What the user paid for one Product (or undecided name) at one store,
+    and the receipt names it was bought under."""
+
+    names: set[str] = field(default_factory=set)
+    prices: list[Decimal] = field(default_factory=list)
+
+
+def purchases_at_store(receipts: list[Receipt], state: ProductState, store_number: str) -> dict[str, StorePurchases]:
+    bought: dict[str, StorePurchases] = {}
+    for r in sorted(receipts, key=lambda r: r.purchased_at):
+        if not r.receipt_id.startswith(f"kaufland-{store_number}-"):
             continue
         for line in resolve_receipt(r, state):
             if line.has_product:
-                names.setdefault(line.product_key, set()).add(line.name)
-    return names
+                entry = bought.setdefault(line.product_key, StorePurchases())
+                entry.names.add(line.name)
+                entry.prices.append(line.effective_unit_price)
+    return bought
 
 
-def candidates(offer: Offer, receipts: list[Receipt], state: ProductState) -> list[str]:
+def candidates(offer: Offer, bought: dict[str, StorePurchases], state: ProductState) -> list[str]:
     """Products the user bought whose name shares at least half its words
     with the offer's brand and description."""
     offer_tokens = _tokens(f"{offer.title} {offer.subtitle}")
     found = []
-    for key, receipt_names in bought(receipts, state).items():
+    for key, purchases in bought.items():
         product = state.product(key)
-        texts = [*receipt_names, *([product.name] if product else [])]
+        texts = [*purchases.names, *([product.name] if product else [])]
         for text in texts:
             tokens = _tokens(text)
             if tokens and len(tokens & offer_tokens) * 2 >= len(tokens):
                 found.append(key)
                 break
     return found
+
+
+class ProductVerdict(BaseModel):
+    """An offer judged for one Product the user buys at that store."""
+
+    offer_number: str
+    product_key: str
+    product_name: str
+    purchases: int
+    compared_price: Decimal  # per ``per_unit`` of this Product when set
+    with_card: bool
+    per_unit: str | None = None  # e.g. "100 g": another pack size of the same Product Line
+    comparable: bool = True
+    verdict: Verdict | None = None  # None: not comparable, or fewer than two purchases
+
+
+_SIZE = re.compile(r"(\d+(?:,\d+)?)(?:\s*-\s*(\d+(?:,\d+)?))?\s*-?(kg|g|ml|l)\b", re.IGNORECASE)
+_BASE_UNIT = {"g": ("g", 1), "kg": ("g", 1000), "ml": ("ml", 1), "l": ("ml", 1000)}
+
+
+def _in_base_unit(value: Decimal, unit: str) -> tuple[Decimal, str] | None:
+    base = _BASE_UNIT.get(unit.lower())
+    return (value * base[1], base[0]) if base else None
+
+
+def _offer_size(unit_text: str) -> tuple[Decimal, Decimal, str] | None:
+    """The pack size range an offer names, e.g. 218 to 250 g for
+    "je 218 - 250-g-Tafel", in g or ml."""
+    match = _SIZE.search(unit_text)
+    if not match:
+        return None
+    low = Decimal(match.group(1).replace(",", "."))
+    high = Decimal((match.group(2) or match.group(1)).replace(",", "."))
+    (low, base), (high, _) = _in_base_unit(low, match.group(3)), _in_base_unit(high, match.group(3))
+    return low, high, base
+
+
+def _pack_size(value: Decimal | None, unit: str | None) -> tuple[Decimal, str] | None:
+    return _in_base_unit(value, unit) if value is not None and unit else None
+
+
+def _catalog_product(key: str, state: ProductState) -> CatalogProduct | None:
+    catalog = state.catalogs.get(RETAILER)
+    if catalog is None:
+        return None
+    for product in catalog.products:
+        if product.id == key or state.aliases.get(product.id) == key:
+            return product
+    return None
+
+
+def product_label(key: str, purchases: StorePurchases, state: ProductState) -> str:
+    """The Product's name, or for a name nobody decided yet, that name."""
+    product = state.product(key)
+    return product.name if product else sorted(purchases.names)[0]
+
+
+def _amount(value: Decimal) -> str:
+    return f"{value.normalize():f}"
+
+
+def offer_verdicts(
+    offer: Offer, covered: list[str], bought: dict[str, StorePurchases], state: ProductState, *, card: bool,
+) -> list[ProductVerdict]:
+    """One verdict per covered Product the user bought at the store, plus,
+    from the catalog's Product Lines only, per unit for the user's other
+    pack sizes of a covered Product."""
+    with_card = card and offer.card_price is not None
+    price = offer.card_price if with_card else offer.price
+    offer_size = _offer_size(offer.unit)
+    results: list[ProductVerdict] = []
+
+    def add(key: str, compared: Decimal, *, per_unit: str | None = None, comparable: bool = True) -> None:
+        purchases = bought[key]
+        results.append(ProductVerdict(
+            offer_number=offer.number, product_key=key, product_name=product_label(key, purchases, state),
+            purchases=len(purchases.prices), compared_price=compared, with_card=with_card,
+            per_unit=per_unit, comparable=comparable,
+            verdict=judge(purchases.prices, compared) if comparable else None,
+        ))
+
+    judged = set()
+    for key in covered:
+        if key in bought and key not in judged:
+            judged.add(key)
+            product = state.product(key)
+            size = _pack_size(product.pack_size_value, product.pack_size_unit) if product else None
+            fits = (
+                offer_size is None or size is None or size[1] != offer_size[2]
+                or offer_size[0] <= size[0] <= offer_size[1]
+            )
+            add(key, price, comparable=fits)
+
+        offered = _catalog_product(key, state)
+        if offered is None or offered.product_line_id is None:
+            continue
+        offered_size = _pack_size(offered.pack_size_value, offered.pack_size_unit)
+        for other in bought:
+            if other in judged:
+                continue
+            mine = _catalog_product(other, state)
+            if mine is None or mine.product_line_id != offered.product_line_id:
+                continue
+            judged.add(other)
+            my_size = _pack_size(mine.pack_size_value, mine.pack_size_unit)
+            if offered_size is None or my_size is None or offered_size[1] != my_size[1]:
+                add(other, price, comparable=False)
+            else:
+                add(other, price / offered_size[0] * my_size[0],
+                    per_unit=f"{_amount(mine.pack_size_value)} {mine.pack_size_unit}")
+    return results
 
 
 def confirm(
@@ -202,3 +325,30 @@ def confirm(
             id=str(uuid.uuid4()), retailer=RETAILER, offer_number=offer.number,
             products=[product_ref(k, state) for k in known],
         ))
+
+
+@dataclass
+class OffersView:
+    """Everything the Offers page shows for the offers fetched last."""
+
+    judged: list[tuple[Offer, list[ProductVerdict]]]
+    to_confirm: list[tuple[Offer, list[str]]]
+    bought: dict[str, StorePurchases]
+
+
+def view_offers(fetched: FetchedOffers, receipts: list[Receipt], state: ProductState, offers: OfferStore) -> OffersView:
+    bought = purchases_at_store(receipts, state, fetched.store_number)
+    card = has_loyalty_card(receipts, RETAILER, offers)
+    confirmations = offers.confirmations()
+    view = OffersView(judged=[], to_confirm=[], bought=bought)
+    for offer in fetched.offers:
+        covered = covered_products(offer, state, confirmations)
+        if covered is None:
+            proposed = candidates(offer, bought, state)
+            if proposed:
+                view.to_confirm.append((offer, proposed))
+            continue
+        verdicts = offer_verdicts(offer, covered, bought, state, card=card)
+        if verdicts:
+            view.judged.append((offer, verdicts))
+    return view

@@ -34,6 +34,27 @@ class Verdict(BaseModel):
     observation_count: int
 
 
+def judge(prior: list[Decimal], current_price: Decimal) -> Verdict | None:
+    """How a price compares with the median of the prior prices paid for
+    the same Product at the same store; None with fewer than two."""
+    if len(prior) < 2:
+        return None
+    median_price = statistics.median(prior)
+    if median_price == 0:
+        return None  # degenerate -- can't compute a meaningful delta
+    percent_delta = (current_price - median_price) / median_price * 100
+    if percent_delta <= -5:
+        label = "genuine"
+    elif percent_delta < 5:
+        label = "marginal"
+    else:
+        label = "worse_than_usual"
+    return Verdict(
+        median_price=median_price, current_price=current_price,
+        percent_delta=percent_delta, label=label, observation_count=len(prior),
+    )
+
+
 def compute_verdicts(
     receipts: list[Receipt], state: ProductState | None = None
 ) -> dict[str, dict[int, Verdict]]:
@@ -73,21 +94,7 @@ def compute_verdicts(
             if current_price == effective_unit_price(r.line_items[index], Decimal(0)):
                 continue  # no discount on this purchase -- nothing to verify
             prior = [p for (t, p) in observations[(product_key, store_key)] if t < r.purchased_at]
-            if len(prior) < 2:
-                continue
-            median_price = statistics.median(prior)
-            if median_price == 0:
-                continue  # degenerate -- can't compute a meaningful delta
-            percent_delta = (current_price - median_price) / median_price * 100
-            if percent_delta <= -5:
-                label = "genuine"
-            elif percent_delta < 5:
-                label = "marginal"
-            else:
-                label = "worse_than_usual"
-            verdicts.setdefault(r.receipt_id, {})[index] = Verdict(
-                median_price=median_price, current_price=current_price,
-                percent_delta=percent_delta, label=label,
-                observation_count=len(prior),
-            )
+            verdict = judge(prior, current_price)
+            if verdict is not None:
+                verdicts.setdefault(r.receipt_id, {})[index] = verdict
     return verdicts

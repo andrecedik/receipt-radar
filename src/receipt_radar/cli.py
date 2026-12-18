@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
@@ -10,6 +11,8 @@ import typer
 import uvicorn
 
 from . import export as export_mod
+from .offers import FetchedOffers, OfferStore
+from .offers_kaufland import OfferPageError, fetch_offers, kaufland_store_number
 from .parse import is_supported, parse_file
 from .platform_client import PlatformClient, sync
 from .product_migration import ensure_migrated
@@ -24,6 +27,8 @@ app = typer.Typer(
 )
 catalog_app = typer.Typer(help="The shared Product Catalog.")
 app.add_typer(catalog_app, name="catalog")
+offers_app = typer.Typer(help="Kaufland offers, judged against your own prices.")
+app.add_typer(offers_app, name="offers")
 
 
 def _store() -> ReceiptStore:
@@ -203,6 +208,26 @@ def catalog_sync():
         typer.secho(f"  ✗ {error}", fg=typer.colors.RED)
     updated = ", ".join(report.updated) or "none"
     typer.secho(f"Updated catalogs: {updated}. Sent {report.sent} submission(s).", fg=typer.colors.GREEN)
+
+
+@offers_app.command(name="fetch")
+def offers_fetch():
+    """Fetch this week's and next week's Kaufland offers for the store of
+    your newest Kaufland receipt. The Offers page shows the verdicts."""
+    store = _store()
+    store_number = kaufland_store_number(store.all())
+    if store_number is None:
+        typer.secho("No Kaufland receipts yet, so there is no store to fetch offers for.", fg=typer.colors.RED)
+        raise typer.Exit(1)
+    try:
+        offers = fetch_offers(store_number)
+    except OfferPageError as exc:
+        typer.secho(str(exc), fg=typer.colors.RED)
+        raise typer.Exit(1) from exc
+    OfferStore(store.data_dir).save_latest(
+        FetchedOffers(store_number=store_number, fetched_at=datetime.now(), offers=offers)
+    )
+    typer.secho(f"Fetched {len(offers)} offers for store {store_number}.", fg=typer.colors.GREEN)
 
 
 @app.command()
