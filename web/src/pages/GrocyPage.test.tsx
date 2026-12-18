@@ -15,6 +15,7 @@ function pending(overrides: Partial<GrocyPendingReceipt> = {}): GrocyPendingRece
     total: "2.00",
     currency: "EUR",
     failed: [{ index: 0, name: "Milch", error: "Grocy unreachable" }],
+    ready_to_push: false,
     ...overrides,
   }
 }
@@ -69,6 +70,22 @@ describe("GrocyPage", () => {
 
     await waitFor(() => expect(screen.getByText(/grocy unreachable/i)).toBeTruthy())
     fireEvent.click(screen.getByRole("button", { name: /retry/i }))
+
+    await waitFor(() =>
+      expect(fetch).toHaveBeenCalledWith("/api/grocy/receipts/r1/retry", expect.objectContaining({ method: "POST" })),
+    )
+  })
+
+  it("pushes a ready receipt only when asked", async () => {
+    mockFetch({
+      "GET /api/grocy/pending": [pending({ failed: [], ready_to_push: true })],
+      "POST /api/grocy/receipts/r1/retry": { all_pushed: true },
+    })
+    render(<GrocyPage />, { wrapper: MemoryRouter })
+
+    const button = await screen.findByRole("button", { name: /push to grocy/i })
+    expect(fetch).not.toHaveBeenCalledWith("/api/grocy/receipts/r1/retry", expect.anything())
+    fireEvent.click(button)
 
     await waitFor(() =>
       expect(fetch).toHaveBeenCalledWith("/api/grocy/receipts/r1/retry", expect.objectContaining({ method: "POST" })),

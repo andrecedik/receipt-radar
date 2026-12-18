@@ -430,9 +430,12 @@ def create_app(
 
     @app.get("/api/grocy/pending")
     def grocy_pending() -> list[dict]:
-        """Receipts with failed Grocy Push Attempts, for the retry view.
-        Undecided names are the Mapping page's business."""
+        """Receipts with failed Grocy Push Attempts, and push-ready receipts
+        nothing has pushed yet (such as those the migration made ready),
+        which wait for the user to ask. Undecided names are the Mapping
+        page's business."""
         result = []
+        state = product_store.snapshot()
         for r in store.all():
             push_state = grocy_store.get_push_state(r.receipt_id)
             failed = [
@@ -440,7 +443,14 @@ def create_app(
                 for i, s in push_state.items()
                 if s.status == "failed"
             ]
-            if failed:
+            ready_to_push = False
+            if grocy_client is not None and not push_state:
+                lines = resolve_receipt(r, state)
+                ready_to_push = push_readiness(lines, state.products) and any(
+                    line.status == "decided" and state.products[line.product_key].grocy_product_id is not None
+                    for line in lines
+                )
+            if failed or ready_to_push:
                 result.append({
                     "receipt_id": r.receipt_id,
                     "purchased_at": r.purchased_at.isoformat(),
@@ -448,6 +458,7 @@ def create_app(
                     "total": str(r.total),
                     "currency": r.currency,
                     "failed": failed,
+                    "ready_to_push": ready_to_push,
                 })
         return result
 

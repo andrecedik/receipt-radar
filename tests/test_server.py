@@ -508,6 +508,36 @@ def test_grocy_pending_lists_only_failed_pushes(tmp_path):
 
     assert [r["receipt_id"] for r in body] == ["r1"]
     assert body[0]["failed"] == [{"index": 0, "name": "Milch", "error": "Grocy unreachable"}]
+    assert body[0]["ready_to_push"] is False
+
+
+def test_a_ready_receipt_that_was_never_pushed_waits_for_a_request(tmp_path):
+    # e.g. a receipt the migration made ready: it is offered, not pushed
+    fake = _FakeGrocyClient()
+    client, store, gs = _grocy_client_app(tmp_path, grocy_client=fake)
+    ps = _products(tmp_path)
+    milk = ps.create_product("Milch", origin="user", grocy_product_id=1)
+    ps.decide_mapping("Kaufland", "Milch", product_ids=[milk.id], decided_by="user")
+    store.save(_receipt_with_one_item("r1", "Milch"))
+    store.save(_receipt("r2", [_item("Milch"), _item("Butter")]))  # "Butter" undecided: not ready
+
+    body = client.get("/api/grocy/pending").json()
+
+    assert [(r["receipt_id"], r["ready_to_push"], r["failed"]) for r in body] == [("r1", True, [])]
+    assert fake.added == []
+    assert client.post("/api/grocy/receipts/r1/retry").json() == {"all_pushed": True}
+    assert fake.added == [1]
+    assert client.get("/api/grocy/pending").json() == []
+
+
+def test_grocy_pending_offers_nothing_without_grocy(tmp_path, monkeypatch):
+    client, store, _gs = _grocy_client_app(tmp_path, monkeypatch=monkeypatch)
+    ps = _products(tmp_path)
+    milk = ps.create_product("Milch", origin="user", not_in_grocy=True)
+    ps.decide_mapping("Kaufland", "Milch", product_ids=[milk.id], decided_by="user")
+    store.save(_receipt_with_one_item("r1", "Milch"))
+
+    assert client.get("/api/grocy/pending").json() == []
 
 
 def test_grocy_retry_only_reattempts_failed_items(tmp_path):

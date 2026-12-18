@@ -1,7 +1,7 @@
 import type { GrocyPendingReceipt, GrocyProduct, GrocyProductDefaults, GrocySettings } from "@/lib/types"
 
-/** Receipts with failed Grocy pushes. Undecided names live on the Mapping
- * page now. */
+/** Receipts with failed Grocy pushes, and ready receipts never pushed.
+ * Undecided names live on the Mapping page. */
 export async function fetchPending(): Promise<GrocyPendingReceipt[]> {
   const res = await fetch("/api/grocy/pending")
   if (!res.ok) throw new Error("Could not load failed Grocy pushes.")

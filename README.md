@@ -107,8 +107,11 @@ product, created in Grocy, or marked as not in Grocy; several products
 can share one Grocy product. With Grocy connected, the **Mapping** tab
 asks for that link together with each new product, and a receipt waits
 until every product on it is linked or marked as not in Grocy. Lines
-that are not products are never pushed. Failed pushes can be retried
-from the **Grocy** tab.
+that are not products are never pushed. A decision on the Mapping tab
+that makes a receipt ready pushes it right away. A receipt that is
+ready without one, such as an older receipt after the upgrade below,
+waits on the **Grocy** tab until you push it. Failed pushes can be
+retried there too.
 
 Upgrading from a version with Grocy mappings: on first start the app
 turns every mapped receipt name into a product with the same Grocy

@@ -74,6 +74,9 @@ export interface GrocyPendingReceipt {
   total: string
   currency: string
   failed: GrocyFailedItem[]
+  /** Push-ready but never pushed, e.g. made ready by the migration: pushed
+   * only when the user asks. */
+  ready_to_push: boolean
 }
 
 export interface GrocyLocation {

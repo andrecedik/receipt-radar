@@ -4,6 +4,7 @@ import { Link } from "react-router-dom"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import { fmtDate } from "@/lib/format"
 import { fetchPending, retryReceiptPush } from "@/lib/grocy"
 import type { GrocyPendingReceipt } from "@/lib/types"
 
@@ -43,7 +44,9 @@ export function GrocyPage() {
           Grocy settings
         </Link>
       </div>
-      {pending.length === 0 && <p className="text-sm text-muted-foreground">No failed pushes.</p>}
+      {pending.length === 0 && (
+        <p className="text-sm text-muted-foreground">No failed pushes and no receipts waiting to be pushed.</p>
+      )}
       <p className="text-sm text-muted-foreground">
         Receipt names still waiting for a Product or a Grocy link are on the{" "}
         <Link to="/mapping" className="text-primary hover:underline">
@@ -55,10 +58,18 @@ export function GrocyPage() {
         <Card key={r.receipt_id}>
           <CardHeader>
             <CardTitle>
-              {r.store_name} &middot; {r.total} {r.currency}
+              {r.store_name} &middot; {fmtDate(r.purchased_at)} &middot; {r.total} {r.currency}
             </CardTitle>
           </CardHeader>
           <CardContent className="flex flex-col gap-3">
+            {r.ready_to_push && (
+              <div className="flex items-center gap-2">
+                <span className="text-sm text-muted-foreground">Fully mapped, not sent to Grocy yet.</span>
+                <Button size="sm" variant="secondary" onClick={() => retry(r.receipt_id)}>
+                  Push to Grocy
+                </Button>
+              </div>
+            )}
             {r.failed.map((item) => (
               <div key={item.index} className="flex items-center gap-2">
                 <span>{item.name}</span>

@@ -122,7 +122,7 @@ One global set of Grocy field values (default location, default purchase/stock q
 _Avoid_: Product template, default product
 
 **Grocy Push Readiness**:
-A receipt's all-or-nothing eligibility for Grocy Stock Push: every one of its line items must have a resolved Product Mapping (to a Product or as a Non-Product Line) before any of the receipt pushes. Chosen over pushing mapped items individually so a receipt's Grocy status stays a simple boolean rather than a partial/mixed state. Reaching readiness fires the push automatically — no separate manual confirm step.
+A receipt's all-or-nothing eligibility for Grocy Stock Push: every one of its line items must have a resolved Product Mapping (to a Product or as a Non-Product Line) before any of the receipt pushes. Chosen over pushing mapped items individually so a receipt's Grocy status stays a simple boolean rather than a partial/mixed state. A mapping decision that makes a receipt ready fires the push automatically — no separate manual confirm step. A receipt that is ready without such a decision (an older receipt after an upgrade, say) is pushed only when the user asks, so old purchases never reach Grocy stock unasked.
 _Avoid_: Sync status, push status (too generic — this is specifically the all-line-items gate)
 
 **Grocy Push Attempt**:
