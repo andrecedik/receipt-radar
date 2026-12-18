@@ -7,7 +7,8 @@ from datetime import datetime
 from decimal import Decimal
 
 from receipt_radar.models import LineItem, Receipt, Store
-from receipt_radar.price_integrity import attach_item_discounts, compute_verdicts
+from receipt_radar.line_prices import attach_item_discounts
+from receipt_radar.price_integrity import compute_verdicts
 
 
 def _product(name="Milch", total_price="2.00", quantity="1", tax_class="B") -> LineItem:
@@ -118,3 +119,62 @@ def test_compute_verdicts_skips_purchases_with_no_discount():
     verdicts = compute_verdicts([r1, r2, r3])
 
     assert verdicts == {}
+
+
+def _store_with(tmp_path):
+    from receipt_radar.products import ProductStore
+    return ProductStore(tmp_path)
+
+
+def test_verdicts_compare_a_product_with_its_own_history_not_the_whole_name(tmp_path):
+    ps = _store_with(tmp_path)
+    bar = ps.create_product("Milka Haselnuss 100 g", origin="user")
+    maxx = ps.create_product("Milka Maxx Haselnuss", origin="user")
+    ps.split_name("Kaufland", "Milka Haselnuss", product_ids=[bar.id, maxx.id], boundaries=[Decimal("1.50")])
+    history = [
+        _receipt(f"h{i}", f"2026-01-0{i}T10:00:00", [_product("Milka Haselnuss", price)])
+        for i, price in enumerate(["0.99", "3.29", "0.99", "3.29", "3.29"], start=1)
+    ]
+    sale = _receipt("sale", "2026-01-15T10:00:00", [_product("Milka Haselnuss", "0.99"), _discount(amount="-0.20")])
+
+    verdict = compute_verdicts([*history, sale], ps.snapshot())["sale"][0]
+
+    # against the bar's own 0.99, not a median the Maxx's 3.29 pulls up
+    assert verdict.median_price == Decimal("0.99")
+    assert verdict.current_price == Decimal("0.79")
+    assert verdict.observation_count == 2
+    assert verdict.label == "genuine"
+
+
+def test_two_names_mapped_to_one_product_share_one_history(tmp_path):
+    ps = _store_with(tmp_path)
+    milk = ps.create_product("H-Milch 3,5% 1 l", origin="user")
+    ps.decide_mapping("Kaufland", "H-MILCH 3,5%", product_ids=[milk.id], decided_by="user")
+    ps.decide_mapping("Kaufland", "H-Milch 3,5% 1l", product_ids=[milk.id], decided_by="user")
+    r1 = _receipt("r1", "2026-01-01T10:00:00", [_product("H-MILCH 3,5%", "1.00")])
+    r2 = _receipt("r2", "2026-01-08T10:00:00", [_product("H-Milch 3,5% 1l", "1.00")])
+    r3 = _receipt("r3", "2026-01-15T10:00:00", [_product("H-MILCH 3,5%", "1.00"), _discount(amount="-0.20")])
+
+    verdict = compute_verdicts([r1, r2, r3], ps.snapshot())["r3"][0]
+
+    assert verdict.observation_count == 2
+
+
+def test_an_ambiguous_line_gets_no_verdict_and_is_no_observation(tmp_path):
+    ps = _store_with(tmp_path)
+    bar = ps.create_product("Milka Haselnuss 100 g", origin="user")
+    maxx = ps.create_product("Milka Maxx Haselnuss", origin="user")
+    # two Products and no boundaries: every price is ambiguous
+    ps.decide_mapping("Kaufland", "Milka Haselnuss", product_ids=[bar.id, maxx.id], decided_by="user")
+    ps.assign_line("r1", 0, name="Milka Haselnuss", product_id=bar.id)
+    ps.assign_line("r2", 0, name="Milka Haselnuss", product_id=bar.id)
+    r1 = _receipt("r1", "2026-01-01T10:00:00", [_product("Milka Haselnuss", "0.99")])
+    r2 = _receipt("r2", "2026-01-02T10:00:00", [_product("Milka Haselnuss", "0.99")])
+    amb = _receipt("amb", "2026-01-03T10:00:00", [_product("Milka Haselnuss", "0.99"), _discount(amount="-0.20")])
+    r4 = _receipt("r4", "2026-01-04T10:00:00", [_product("Milka Haselnuss", "0.99"), _discount(amount="-0.20")])
+    ps.assign_line("r4", 0, name="Milka Haselnuss", product_id=bar.id)
+
+    verdicts = compute_verdicts([r1, r2, amb, r4], ps.snapshot())
+
+    assert "amb" not in verdicts
+    assert verdicts["r4"][0].observation_count == 2  # r1 and r2, not the ambiguous line

@@ -24,7 +24,7 @@ from typing import Literal
 
 from .models import Receipt
 from .non_product_names import is_builtin_non_product
-from .price_integrity import attach_item_discounts, effective_unit_price
+from .line_prices import attach_item_discounts, effective_unit_price
 from .products import Mapping, ProductState
 
 Status = Literal["decided", "implicit", "ambiguous", "non_product"]
