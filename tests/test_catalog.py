@@ -59,6 +59,24 @@ def test_an_unknown_major_version_is_refused_and_the_previous_catalog_stays(tmp_
     assert store.load_all()["Kaufland"].catalog_version == "2027-01-04.1"
 
 
+@pytest.mark.parametrize("break_reference", [
+    lambda doc: doc["mappings"][0]["products"].append({"product_id": "p-not-in-this-catalog"}),
+    lambda doc: doc["offer_coverage"].append({"offer_number": "9", "product_ids": ["p-not-in-this-catalog"]}),
+    lambda doc: doc["products"][0].update(product_line_id="l-not-in-this-catalog"),
+])
+def test_a_catalog_naming_a_product_it_does_not_define_is_refused(tmp_path, break_reference):
+    store = CatalogStore(tmp_path)
+    store.save(_fixture())
+    broken = _fixture()
+    broken["catalog_version"] = "2027-02-01.1"
+    break_reference(broken)
+
+    with pytest.raises(CatalogFormatError):
+        store.save(broken)
+
+    assert store.load_all()["Kaufland"].catalog_version == "2027-01-04.1"
+
+
 def test_a_saved_catalog_is_kept_per_retailer(tmp_path):
     store = CatalogStore(tmp_path)
     rewe = copy.deepcopy(_fixture())

@@ -19,7 +19,7 @@ from receipt_radar.catalog import CatalogStore, ProductRef
 from receipt_radar.models import LineItem, Receipt, Store
 from receipt_radar.cli import app as cli_app
 from receipt_radar.platform_client import PlatformClient, sync
-from receipt_radar.submissions import Outbox
+from receipt_radar.submissions import Outbox, queue_decision
 from receipt_radar.products import ProductStore
 from receipt_radar.server import create_app
 from receipt_radar.store import ReceiptStore
@@ -278,3 +278,12 @@ def test_the_decision_check_waits_for_a_sync_whose_downloads_all_succeeded(tmp_p
     del platform.status["/v1/catalogs/kaufland"]
     sync(tmp_path, receipts, _client(platform, send_submissions=False), now=T0)
     assert [e.submission.name for e in Outbox(tmp_path).entries()] == ["Toffifee"]
+
+
+def test_a_decision_on_a_product_that_left_the_catalog_is_not_queued(tmp_path):
+    CatalogStore(tmp_path).save(_catalog())
+    state = ProductStore(tmp_path).snapshot()
+
+    queue_decision(Outbox(tmp_path), ("Kaufland", "Toffifee", "p-gone-from-the-catalog"), Decimal("1.99"), state)
+
+    assert Outbox(tmp_path).entries() == []

@@ -17,6 +17,7 @@ Every document carries `format_version`, an integer major version. This document
 
 - A client refuses a document whose `format_version` it doesn't know. When it refuses a downloaded catalog, it keeps using the catalog it already has.
 - Within a major version, new fields may appear at any level. A client ignores fields it doesn't know.
+- Every Product id a catalog's `mappings` and `offer_coverage` name, and every `product_line_id`, is defined in the same document. A client refuses a catalog that breaks this, the same way.
 - A change that an older client would misread, such as a renamed or removed field or a field whose meaning changes, needs a new major version.
 
 ## Catalog document

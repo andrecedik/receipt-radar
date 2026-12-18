@@ -124,6 +124,8 @@ DecisionKey = tuple[str, str, str | None]  # retailer, name, Product id (None: N
 
 def queue_decision(outbox: Outbox, key: DecisionKey, price: Decimal, state: ProductState) -> None:
     retailer, name, product_id = key
+    if product_id is not None and state.product(product_id) is None:
+        return  # a catalog Product the latest download no longer has
     if catalog_lacks(retailer, name, price, product_id, state):
         outbox.queue_mapping(
             retailer, name, price,

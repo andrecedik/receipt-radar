@@ -81,6 +81,18 @@ class Catalog(BaseModel):
     mappings: list[CatalogMapping] = []
     offer_coverage: list[OfferCoverage] = []
 
+    @model_validator(mode="after")
+    def _references_resolve(self) -> "Catalog":
+        product_ids = {p.id for p in self.products}
+        line_ids = {line.id for line in self.product_lines}
+        named = [pid for m in self.mappings for pid in m.product_ids]
+        named += [pid for c in self.offer_coverage for pid in c.product_ids]
+        unknown = sorted(set(named) - product_ids)
+        unknown += sorted({p.product_line_id for p in self.products if p.product_line_id} - line_ids)
+        if unknown:
+            raise ValueError(f"The catalog names ids it does not define: {', '.join(unknown)}.")
+        return self
+
     def mapping(self, name: str) -> CatalogMapping | None:
         return next((m for m in self.mappings if m.name == name), None)
 

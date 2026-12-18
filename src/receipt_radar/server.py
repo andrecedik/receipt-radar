@@ -342,7 +342,10 @@ def create_app(
                 "retailer": c.retailer, "name": c.name, "version": c.version,
                 "mine": {
                     "non_product": c.mine.non_product,
-                    "products": [_product_summary(state.product(pid), stats) for pid in c.mine.product_ids],
+                    "products": [
+                        _product_summary(state.product(pid), stats)
+                        for pid in c.mine.product_ids if state.product(pid)
+                    ],
                 },
                 "catalog": {
                     "non_product": c.catalog.non_product,
@@ -351,7 +354,7 @@ def create_app(
                             **_product_summary(state.product(state.canonical_id(mp.product_id)), stats),
                             "band": mp.band.model_dump(mode="json") if mp.band else None,
                         }
-                        for mp in c.catalog.products
+                        for mp in c.catalog.products if state.product(state.canonical_id(mp.product_id))
                     ],
                 },
             }

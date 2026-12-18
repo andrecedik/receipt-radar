@@ -789,6 +789,32 @@ def test_a_kept_decision_stays_quiet_until_the_catalog_entry_changes(tmp_path, m
     assert ("Kaufland", "Toffifee") in _products(tmp_path).all_mappings()
 
 
+def test_a_conflict_still_shows_when_the_catalog_dropped_the_product_the_user_chose(tmp_path, monkeypatch):
+    client, store, _pc = _platform_app(tmp_path, monkeypatch)
+    store.save(_receipt_with_one_item("r1", "Toffifee", "1.99"))
+    client.post("/api/mappings", json={
+        "retailer": "Kaufland", "name": "Toffifee", "product": {"product_id": "p-toffifee-125g"},
+    })
+    merged = _catalog_doc({"Toffifee": 2})
+    [old] = [p for p in merged["products"] if p["id"] == "p-toffifee-125g"]
+    old["id"] = "p-toffifee-125g-v2"
+    for mapping in merged["mappings"]:
+        for mapped in mapping.get("products", []):
+            if mapped["product_id"] == "p-toffifee-125g":
+                mapped["product_id"] = "p-toffifee-125g-v2"
+    CatalogStore(tmp_path / "data").save(merged)
+
+    res = client.get("/api/mappings/pending")
+
+    assert res.status_code == 200
+    [conflict] = res.json()["conflicts"]
+    assert conflict["mine"]["products"] == []
+    assert [p["id"] for p in conflict["catalog"]["products"]] == ["p-toffifee-125g-v2"]
+    assert client.post("/api/mappings/conflicts", json={
+        "retailer": "Kaufland", "name": "Toffifee", "version": 2, "keep": "catalog",
+    }).status_code == 200
+
+
 def test_a_decision_travels_to_the_platform_and_comes_back_as_an_alias(tmp_path, monkeypatch):
     platform = Platform()
     client, store, platform_client = _platform_app(tmp_path, monkeypatch, platform, with_catalog=False)
