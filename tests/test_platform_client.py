@@ -1,0 +1,278 @@
+"""Tests for the platform client and the submission outbox (see CONTEXT.md's
+Product Catalog, Mapping Submission and Installation Key terms, and
+docs/catalog-format.md). All platform traffic goes to an in-process stub of
+the spec -- never to a real host."""
+
+import json
+import logging
+import random
+import time
+from datetime import datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+
+import httpx
+from fastapi.testclient import TestClient
+from typer.testing import CliRunner
+
+from receipt_radar.catalog import CatalogStore, ProductRef
+from receipt_radar.models import LineItem, Receipt, Store
+from receipt_radar.cli import app as cli_app
+from receipt_radar.platform_client import Outbox, PlatformClient, sync
+from receipt_radar.server import create_app
+from receipt_radar.store import ReceiptStore
+
+FIXTURE = Path(__file__).parent / "fixtures" / "catalog" / "kaufland-v1.json"
+T0 = datetime(2027, 1, 4, 9, 0)
+
+
+class _Platform:
+    """A stub of the platform, per docs/catalog-format.md."""
+
+    def __init__(self, catalogs=None):
+        self.catalogs = catalogs or {}  # url retailer -> catalog document
+        self.requests: list[httpx.Request] = []
+        self.status: dict[str, int] = {}  # path -> forced status code
+        self.accept_only: set[str] | None = None
+        self.received: list[dict] = []
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        path = request.url.path
+        if path in self.status:
+            return httpx.Response(self.status[path])
+        if path == "/v1/installations" and request.method == "POST":
+            return httpx.Response(200, json={"installation_key": f"ik_{len(self.requests)}"})
+        if request.headers.get("Authorization", "").split(" ")[-1] == "":
+            return httpx.Response(401)
+        if path.startswith("/v1/catalogs/"):
+            doc = self.catalogs.get(path.rsplit("/", 1)[1])
+            if doc is None:
+                return httpx.Response(404)
+            if request.headers.get("If-None-Match") == f'"{doc["catalog_version"]}"':
+                return httpx.Response(304)
+            return httpx.Response(200, json=doc)
+        if path == "/v1/submissions":
+            body = json.loads(request.content)
+            self.received.extend(body["submissions"])
+            ids = [s["id"] for s in body["submissions"]]
+            accepted = [i for i in ids if self.accept_only is None or i in self.accept_only]
+            return httpx.Response(200, json={"accepted": accepted})
+        return httpx.Response(404)
+
+    def paths(self) -> list[str]:
+        return [r.url.path for r in self.requests]
+
+
+def _client(platform: _Platform, *, send_submissions=True) -> PlatformClient:
+    return PlatformClient(
+        "https://platform.example", send_submissions=send_submissions,
+        transport=httpx.MockTransport(platform.handler),
+    )
+
+
+def _receipt(retailer, rid, name="Milka Haselnuss") -> Receipt:
+    item = LineItem(name=name, quantity=Decimal(1), unit_price=Decimal("0.79"),
+                    total_price=Decimal("0.79"), tax_class="A")
+    return Receipt(receipt_id=rid, purchased_at=T0, store=Store(name=retailer, street="Hauptstr. 1"),
+                   line_items=[item], total=Decimal("0.79"))
+
+
+def _catalog(retailer="Kaufland", version="2027-01-04.1") -> dict:
+    doc = json.loads(FIXTURE.read_text("utf-8"))
+    doc["retailer"] = retailer
+    doc["catalog_version"] = version
+    return doc
+
+
+def test_without_a_platform_url_sync_makes_no_request_and_reports_platform_off(tmp_path, monkeypatch):
+    monkeypatch.delenv("RECEIPT_RADAR_PLATFORM_URL", raising=False)
+    client = PlatformClient.from_env()
+
+    report = sync(tmp_path, [_receipt("Kaufland", "r1")], client)
+
+    assert client is None
+    assert report.status == "off"
+    assert not (tmp_path / "platform").exists()
+    assert not (tmp_path / "catalog").exists()
+
+
+def test_submissions_are_opt_in(monkeypatch):
+    monkeypatch.setenv("RECEIPT_RADAR_PLATFORM_URL", "https://platform.example")
+    monkeypatch.delenv("RECEIPT_RADAR_SUBMISSIONS", raising=False)
+    assert PlatformClient.from_env().send_submissions is False
+
+    monkeypatch.setenv("RECEIPT_RADAR_SUBMISSIONS", "on")
+    assert PlatformClient.from_env().send_submissions is True
+
+
+def test_the_first_sync_obtains_a_key_and_later_syncs_reuse_it(tmp_path):
+    platform = _Platform()
+    client = _client(platform)
+
+    sync(tmp_path, [_receipt("Kaufland", "r1")], client, now=T0)
+    sync(tmp_path, [_receipt("Kaufland", "r1")], client, now=T0)
+
+    assert platform.paths().count("/v1/installations") == 1
+    stored = json.loads((tmp_path / "platform" / "installation.json").read_text())
+    later = [r for r in platform.requests if r.url.path != "/v1/installations"]
+    assert {r.headers["Authorization"] for r in later} == {f"Bearer {stored['installation_key']}"}
+
+
+def test_only_the_catalogs_of_retailers_with_receipts_are_downloaded(tmp_path):
+    platform = _Platform({"kaufland": _catalog(), "rewe": _catalog("REWE", "r-1"), "lidl": _catalog("Lidl")})
+    receipts = [_receipt("Kaufland", "r1"), _receipt("REWE", "r2", "BIO BANANEN"), _receipt("Kaufland", "r3")]
+
+    report = sync(tmp_path, receipts, _client(platform), now=T0)
+
+    catalog_requests = [r for r in platform.requests if r.url.path.startswith("/v1/catalogs/")]
+    assert sorted(r.url.path for r in catalog_requests) == ["/v1/catalogs/kaufland", "/v1/catalogs/rewe"]
+    assert set(CatalogStore(tmp_path).load_all()) == {"Kaufland", "REWE"}
+    assert sorted(report.updated) == ["Kaufland", "REWE"]
+    for r in platform.requests:
+        assert b"Milka" not in r.content and "Milka" not in str(r.url)
+        assert b"BANANEN" not in r.content and "BANANEN" not in str(r.url)
+
+
+def test_an_unchanged_catalog_is_not_downloaded_again(tmp_path):
+    platform = _Platform({"kaufland": _catalog()})
+    client = _client(platform)
+    sync(tmp_path, [_receipt("Kaufland", "r1")], client, now=T0)
+
+    report = sync(tmp_path, [_receipt("Kaufland", "r1")], client, now=T0)
+
+    assert platform.requests[-1].headers["If-None-Match"] == '"2027-01-04.1"'
+    assert report.updated == []
+
+
+def test_a_submission_carries_retailer_name_product_and_price_and_nothing_else(tmp_path):
+    platform = _Platform()
+    outbox = Outbox(tmp_path)
+    outbox.queue_mapping(
+        "Kaufland", "Milka Haselnuss", Decimal("0.79"),
+        product=ProductRef(local_id="local-1", name="Milka Haselnuss 100 g"), now=T0,
+    )
+
+    sync(tmp_path, [_receipt("Kaufland", "kaufland-7930-r1")], _client(platform), now=T0 + timedelta(days=15))
+
+    [sent] = platform.received
+    assert set(sent) <= {"id", "kind", "retailer", "name", "product", "non_product", "price"}
+    assert (sent["retailer"], sent["name"], sent["price"]) == ("Kaufland", "Milka Haselnuss", "0.79")
+    assert sent["product"]["local_id"] == "local-1"
+    body = platform.requests[-1].content.decode()
+    for leaked in ("7930", "Hauptstr", "2027", "kaufland-7930-r1"):
+        assert leaked not in body
+
+
+def test_nothing_is_sent_until_the_owner_opts_in(tmp_path):
+    platform = _Platform()
+    Outbox(tmp_path).queue_mapping("Kaufland", "Milka Haselnuss", Decimal("0.79"), non_product=True, now=T0)
+
+    sync(tmp_path, [_receipt("Kaufland", "r1")], _client(platform, send_submissions=False), now=T0 + timedelta(days=15))
+
+    assert "/v1/submissions" not in platform.paths()
+    assert len(Outbox(tmp_path).entries()) == 1
+
+
+def test_a_failed_send_keeps_every_entry(tmp_path):
+    platform = _Platform()
+    platform.status["/v1/submissions"] = 503
+    Outbox(tmp_path).queue_mapping("Kaufland", "Tragetasche", Decimal("0.20"), non_product=True, now=T0)
+
+    report = sync(tmp_path, [_receipt("Kaufland", "r1")], _client(platform), now=T0 + timedelta(days=15))
+
+    assert len(Outbox(tmp_path).entries()) == 1
+    assert report.sent == 0
+    assert report.errors
+
+
+def test_a_partly_acknowledged_send_removes_only_the_acknowledged_entries(tmp_path):
+    platform = _Platform()
+    outbox = Outbox(tmp_path)
+    for name in ("Tragetasche", "Pfandartikel", "Leergut Mopro"):
+        outbox.queue_mapping("Kaufland", name, Decimal("0.20"), non_product=True, now=T0)
+    first, *rest = outbox.entries()
+    platform.accept_only = {first.submission.id}
+
+    report = sync(tmp_path, [_receipt("Kaufland", "r1")], _client(platform), now=T0 + timedelta(days=15))
+
+    assert report.sent == 1
+    assert [e.submission.id for e in Outbox(tmp_path).entries()] == [e.submission.id for e in rest]
+
+
+def test_entries_queued_together_go_out_on_their_own_random_days(tmp_path):
+    random.seed(20270104)
+    platform = _Platform()
+    outbox = Outbox(tmp_path)
+    for name in ("Tragetasche", "Pfandartikel", "Leergut Mopro", "Toffifee", "Milka Haselnuss"):
+        outbox.queue_mapping("Kaufland", name, Decimal("1.00"), non_product=True, now=T0)
+    client = _client(platform)
+
+    sent_per_day = [
+        sync(tmp_path, [_receipt("Kaufland", "r1")], client, now=T0 + timedelta(days=day)).sent
+        for day in range(16)
+    ]
+
+    assert sent_per_day[0] == 0
+    assert sum(sent_per_day) == 5
+    assert sum(1 for n in sent_per_day if n) > 1
+    assert Outbox(tmp_path).entries() == []
+
+
+def test_a_rate_limited_download_keeps_the_current_catalog_and_is_logged(tmp_path, caplog):
+    CatalogStore(tmp_path).save(_catalog())
+    platform = _Platform({"kaufland": _catalog(version="2027-01-11.1")})
+    platform.status["/v1/catalogs/kaufland"] = 429
+
+    with caplog.at_level(logging.WARNING, logger="receipt_radar.platform_client"):
+        report = sync(tmp_path, [_receipt("Kaufland", "r1")], _client(platform), now=T0)
+
+    assert CatalogStore(tmp_path).load_all()["Kaufland"].catalog_version == "2027-01-04.1"
+    assert report.updated == []
+    assert "429" in caplog.text
+
+
+def test_a_catalog_in_an_unknown_format_keeps_the_current_one(tmp_path):
+    CatalogStore(tmp_path).save(_catalog())
+    newer = _catalog(version="2028-01-01.1")
+    newer["format_version"] = 2
+    platform = _Platform({"kaufland": newer})
+
+    report = sync(tmp_path, [_receipt("Kaufland", "r1")], _client(platform), now=T0)
+
+    assert CatalogStore(tmp_path).load_all()["Kaufland"].catalog_version == "2027-01-04.1"
+    assert report.errors
+
+
+def test_the_server_syncs_the_catalog_when_it_starts(tmp_path):
+    platform = _Platform({"kaufland": _catalog()})
+    store = ReceiptStore(data_dir=tmp_path / "data")
+    store.save(_receipt("Kaufland", "r1"))
+    app = create_app(store, web_dir=tmp_path / "web", grocy_client=None, platform_client=_client(platform))
+
+    with TestClient(app):
+        deadline = time.monotonic() + 5
+        while "Kaufland" not in CatalogStore(tmp_path / "data").load_all() and time.monotonic() < deadline:
+            time.sleep(0.02)
+
+    assert "Kaufland" in CatalogStore(tmp_path / "data").load_all()
+
+
+def test_the_server_starts_no_sync_without_a_platform(tmp_path, monkeypatch):
+    monkeypatch.delenv("RECEIPT_RADAR_PLATFORM_URL", raising=False)
+    store = ReceiptStore(data_dir=tmp_path / "data")
+
+    with TestClient(create_app(store, web_dir=tmp_path / "web")) as client:
+        assert client.get("/api/health").status_code == 200
+
+    assert not (tmp_path / "data" / "platform").exists()
+
+
+def test_the_catalog_sync_command_reports_platform_off(tmp_path, monkeypatch):
+    monkeypatch.delenv("RECEIPT_RADAR_PLATFORM_URL", raising=False)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+
+    result = CliRunner().invoke(cli_app, ["catalog", "sync"])
+
+    assert result.exit_code == 0, result.output
+    assert "platform off" in result.output

@@ -11,6 +11,7 @@ import uvicorn
 
 from . import export as export_mod
 from .parse import is_supported, parse_file
+from .platform_client import PlatformClient, sync
 from .product_migration import ensure_migrated
 from .products import ProductStore
 from .server import create_app
@@ -21,6 +22,8 @@ app = typer.Typer(
     add_completion=False,
     help="Pull your own grocery digital receipts into local structured data.",
 )
+catalog_app = typer.Typer(help="The shared Product Catalog.")
+app.add_typer(catalog_app, name="catalog")
 
 
 def _store() -> ReceiptStore:
@@ -184,6 +187,22 @@ def web_data(
         if current != fingerprint:
             fingerprint = current
             do_export()
+
+
+@catalog_app.command(name="sync")
+def catalog_sync():
+    """Download the Product Catalog for every retailer you have receipts
+    from, and send Mapping Submissions whose waiting time is over. Needs
+    RECEIPT_RADAR_PLATFORM_URL; sending also needs RECEIPT_RADAR_SUBMISSIONS=on."""
+    store = _store()
+    report = sync(store.data_dir, store.all(), PlatformClient.from_env())
+    if report.status == "off":
+        typer.echo("Product Catalog: platform off (RECEIPT_RADAR_PLATFORM_URL is not set).")
+        return
+    for error in report.errors:
+        typer.secho(f"  ✗ {error}", fg=typer.colors.RED)
+    updated = ", ".join(report.updated) or "none"
+    typer.secho(f"Updated catalogs: {updated}. Sent {report.sent} submission(s).", fg=typer.colors.GREEN)
 
 
 @app.command()

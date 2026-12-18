@@ -8,8 +8,11 @@ and stored.
 
 from __future__ import annotations
 
+import logging
+import threading
 import uuid
 from collections import defaultdict
+from contextlib import asynccontextmanager
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Literal
@@ -24,11 +27,16 @@ from .grocy import create_grocy_product, push_newly_ready, push_readiness, push_
 from .grocy_client import GrocyClient
 from .grocy_store import GrocyProductDefaults, GrocyStore
 from .parse import is_supported, parse_file
+from .platform_client import PlatformClient, sync
 from .product_migration import ensure_migrated
 from .split_check import flagged_names, purchases_by_name
 from .product_resolution import band_index, resolve_receipt
 from .products import Product, ProductState, ProductStore
 from .store import ReceiptStore
+
+log = logging.getLogger(__name__)
+
+SYNC_INTERVAL_SECONDS = 24 * 60 * 60
 
 
 class _GrocyChoice(BaseModel):
@@ -123,17 +131,40 @@ def create_app(
     web_dir: Path,
     grocy_store: GrocyStore | None = None,
     grocy_client: GrocyClient | None = None,
+    platform_client: PlatformClient | None = None,
 ) -> FastAPI:
-    app = FastAPI()
     uploads_dir = store.data_dir / "uploads"
     grocy_store = grocy_store or GrocyStore(data_dir=store.data_dir)
     if grocy_client is None:
         grocy_client = GrocyClient.from_env()
+    if platform_client is None:
+        platform_client = PlatformClient.from_env()
     ensure_migrated(store.data_dir, store.all())
     product_store = ProductStore(store.data_dir)
 
     def _export() -> None:
         export_mod.export_web_data(store.all(), web_dir, product_store.snapshot())
+
+    def _sync_daily(stop: threading.Event) -> None:
+        while True:
+            try:
+                if sync(store.data_dir, store.all(), platform_client).updated:
+                    _export()
+            except Exception:
+                log.exception("Product Catalog sync failed")
+            if stop.wait(SYNC_INTERVAL_SECONDS):
+                return
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        # The platform is off unless configured, and then nothing starts.
+        stop = threading.Event()
+        if platform_client is not None:
+            threading.Thread(target=_sync_daily, args=(stop,), daemon=True).start()
+        yield
+        stop.set()
+
+    app = FastAPI(lifespan=lifespan)
 
     @app.get("/api/health")
     def health() -> dict[str, str]:
