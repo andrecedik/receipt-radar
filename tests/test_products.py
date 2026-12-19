@@ -124,3 +124,27 @@ def test_an_empty_data_dir_is_a_fresh_install(tmp_path):
     assert ps.all_mappings() == {}
     assert ps.all_assignments() == {}
     assert ps.schema_version() == 0
+
+
+def test_a_crate_keeps_its_count_and_the_size_of_one_bottle(tmp_path):
+    ps = ProductStore(data_dir=tmp_path)
+    crate = ps.create_product(
+        "Coca-Cola (Kiste)", origin="user", pack_count=20, pack_size_value=Decimal("1"), pack_size_unit="l",
+    )
+
+    reloaded = ProductStore(data_dir=tmp_path).get_product(crate.id)
+
+    assert (reloaded.pack_count, reloaded.pack_size_value, reloaded.pack_size_unit) == (20, Decimal("1"), "l")
+
+
+def test_a_piece_count_stored_as_a_unit_becomes_the_pack_count(tmp_path):
+    (tmp_path / "products").mkdir()
+    (tmp_path / "products" / "products.json").write_text(
+        '[{"id": "local-1", "name": "Feuchttücher", "pack_size_value": "80", "pack_size_unit": "Stk",'
+        ' "origin": "user"}]',
+        encoding="utf-8",
+    )
+
+    product = ProductStore(data_dir=tmp_path).get_product("local-1")
+
+    assert (product.pack_count, product.pack_size_value, product.pack_size_unit) == (80, None, None)

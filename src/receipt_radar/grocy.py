@@ -52,11 +52,12 @@ def push_receipt(receipt: Receipt, state: ProductState, grocy_store: GrocyStore,
             grocy_store.set_push_state(receipt.receipt_id, line.index, LineItemPushState(status="unlinked"))
             continue
         item = receipt.line_items[line.index]
+        pieces = item.quantity * product.pack_count  # Grocy counts the bottles, not the crates
         try:
             grocy_client.add_stock(
                 product_id=product.grocy_product_id,
-                amount=item.quantity,
-                price=item.total_price / item.quantity,
+                amount=pieces,
+                price=item.total_price / pieces,
                 purchased_date=receipt.purchased_at.date().isoformat(),
             )
             grocy_store.set_push_state(

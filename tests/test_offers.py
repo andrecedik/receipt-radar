@@ -287,6 +287,44 @@ def test_another_pack_size_without_catalog_data_is_not_comparable(tmp_path):
     assert (v.product_key, v.comparable, v.verdict) == (ritter, False, None)
 
 
+def test_a_crate_is_not_judged_at_the_price_of_one_bottle(tmp_path):
+    products = ProductStore(tmp_path)
+    crate = products.create_product(
+        "Coca-Cola (Kiste)", origin="user", pack_count=20, pack_size_value=Decimal("0.5"), pack_size_unit="l",
+    )
+    products.decide_mapping("Kaufland", "Coca-Cola", decided_by="user", product_ids=[crate.id])
+    receipts = _history("Coca-Cola", "9.99", "10.99", "10.99")
+    offer = _offer(number="01234567", title="COCA-COLA", subtitle="Cola", unit="je 0,5-l-Flasche", price="0.79")
+
+    [v] = _verdicts(offer, [crate.id], receipts, tmp_path)
+
+    assert (v.comparable, v.verdict) == (False, None)
+
+
+def test_a_crate_of_the_same_product_line_is_compared_per_crate(tmp_path):
+    def cola(doc):
+        doc["product_lines"].append({"id": "pl-cola", "name": "Coca-Cola"})
+        doc["products"] += [
+            {"id": "p-cola-1l", "name": "Coca-Cola 1 l", "pack_size_value": "1", "pack_size_unit": "l",
+             "product_line_id": "pl-cola"},
+            {"id": "p-cola-kiste", "name": "Coca-Cola (Kiste)", "pack_count": 20, "pack_size_value": "0.5",
+             "pack_size_unit": "l", "product_line_id": "pl-cola"},
+        ]
+        doc["mappings"].append({"name": "Coca-Cola", "version": 1, "products": [{"product_id": "p-cola-kiste"}]})
+        doc["offer_coverage"].append({"offer_number": "01234567", "product_ids": ["p-cola-1l"]})
+
+    _ritter_catalog(tmp_path, edit=cola)
+    receipts = _history("Coca-Cola", "9.99", "10.99", "10.99")
+    state = ProductStore(tmp_path).snapshot()
+    offer = _offer(number="01234567", title="COCA-COLA", subtitle="Cola", unit="je 1-l-Flasche", price="0.99")
+
+    verdicts = offer_verdicts(offer, covered_products(offer, state, {}), purchases_at_store(receipts, state, STORE), state, card=False)
+
+    [v] = [v for v in verdicts if v.product_key == "p-cola-kiste"]
+    assert (v.per_unit, v.compared_price) == ("20 × 0.5 l", Decimal("9.90"))
+    assert v.verdict.label == "genuine"
+
+
 def test_a_multi_variety_offer_gets_one_verdict_per_covered_product(tmp_path):
     receipts, ids = _milka_history(tmp_path)
     receipts += [_receipt(d, [_item(n, "1.29") for n in ("Milka Haselnuss", "Milka Alpenmilch", "Milka Noisette")])

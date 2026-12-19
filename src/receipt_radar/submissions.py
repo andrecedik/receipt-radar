@@ -100,7 +100,8 @@ def product_ref(product_id: str, state: ProductState) -> ProductRef:
     if catalog_id is not None:
         return ProductRef(catalog_id=catalog_id)
     return ProductRef(
-        local_id=product.id, name=product.name, pack_size_value=product.pack_size_value,
+        local_id=product.id, name=product.name, pack_count=product.pack_count,
+        pack_size_value=product.pack_size_value,
         pack_size_unit=product.pack_size_unit, ean=product.ean,
     )
 

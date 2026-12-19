@@ -18,6 +18,7 @@ from typing import Literal
 from pydantic import BaseModel, ValidationError, model_validator
 
 from .json_files import write_json
+from .pack_size import PackCount, PackUnit, PieceSize, check_pack_size, upgrade_legacy_pack
 from .store import default_data_dir
 
 FORMAT_VERSION = 1
@@ -44,11 +45,17 @@ class ProductLine(BaseModel):
 class CatalogProduct(BaseModel):
     id: str
     name: str
-    pack_size_value: Decimal | None = None
-    pack_size_unit: str | None = None
+    pack_count: PackCount = 1
+    pack_size_value: PieceSize | None = None  # size of one piece
+    pack_size_unit: PackUnit | None = None
     ean: str | None = None
     product_line_id: str | None = None
     origins: list[str] = []  # SHA-256 of the local Product ids it came from
+
+    @model_validator(mode="after")
+    def _pack_size(self) -> "CatalogProduct":
+        check_pack_size(self.pack_size_value, self.pack_size_unit)
+        return self
 
 
 class MappedProduct(BaseModel):
@@ -104,9 +111,15 @@ class ProductRef(BaseModel):
     catalog_id: str | None = None
     local_id: str | None = None
     name: str | None = None
-    pack_size_value: Decimal | None = None
-    pack_size_unit: str | None = None
+    pack_count: PackCount | None = None  # absent means 1
+    pack_size_value: PieceSize | None = None
+    pack_size_unit: PackUnit | None = None
     ean: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _legacy_pack(cls, data):
+        return upgrade_legacy_pack(data)  # a submission queued before pack counts existed
 
     @model_validator(mode="after")
     def _one_kind(self) -> "ProductRef":
@@ -114,6 +127,7 @@ class ProductRef(BaseModel):
             raise ValueError("A Product reference needs either catalog_id or local_id.")
         if self.local_id is not None and not self.name:
             raise ValueError("A local Product reference needs a name.")
+        check_pack_size(self.pack_size_value, self.pack_size_unit)
         return self
 
 

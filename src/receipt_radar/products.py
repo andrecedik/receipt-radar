@@ -21,29 +21,42 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 
 from .catalog import Catalog, CatalogMapping, CatalogStore, origin_hash
 from .json_files import read_json, write_json
+from .pack_size import PackCount, PackUnit, PieceSize, check_pack_size, upgrade_legacy_pack
 from .store import default_data_dir
 
 DecidedBy = Literal["user", "migration"]
 
 
 class Product(BaseModel):
-    """One variety in one pack size. Its Grocy link has three states:
-    undecided (neither field set), linked (``grocy_product_id``) or
-    explicitly kept out of Grocy (``not_in_grocy``). A Product from the
-    Product Catalog carries this installation's own Grocy link."""
+    """One variety in one pack size (see pack_size.py). Its Grocy link has
+    three states: undecided (neither field set), linked
+    (``grocy_product_id``) or explicitly kept out of Grocy
+    (``not_in_grocy``). A Product from the Product Catalog carries this
+    installation's own Grocy link."""
 
     id: str
     name: str
-    pack_size_value: Decimal | None = None
-    pack_size_unit: str | None = None  # "g", "kg", "ml", "l" or "Stück"
+    pack_count: PackCount = 1
+    pack_size_value: PieceSize | None = None  # size of one piece
+    pack_size_unit: PackUnit | None = None
     ean: str | None = None
     grocy_product_id: int | None = None
     not_in_grocy: bool = False
     origin: DecidedBy | Literal["catalog"]
+
+    @model_validator(mode="before")
+    @classmethod
+    def _legacy_pack(cls, data):
+        return upgrade_legacy_pack(data)
+
+    @model_validator(mode="after")
+    def _pack_size(self) -> "Product":
+        check_pack_size(self.pack_size_value, self.pack_size_unit)
+        return self
 
     @property
     def grocy_link_decided(self) -> bool:
@@ -193,7 +206,7 @@ class ProductStore:
                     continue
                 link = links.get(cp.id, {})
                 catalog_products[cp.id] = Product(
-                    id=cp.id, name=cp.name, pack_size_value=cp.pack_size_value,
+                    id=cp.id, name=cp.name, pack_count=cp.pack_count, pack_size_value=cp.pack_size_value,
                     pack_size_unit=cp.pack_size_unit, ean=cp.ean, origin="catalog",
                     grocy_product_id=link.get("grocy_product_id"),
                     not_in_grocy=link.get("not_in_grocy", False),
@@ -226,6 +239,7 @@ class ProductStore:
         name: str,
         *,
         origin: DecidedBy,
+        pack_count: int = 1,
         pack_size_value: Decimal | None = None,
         pack_size_unit: str | None = None,
         ean: str | None = None,
@@ -233,7 +247,7 @@ class ProductStore:
         not_in_grocy: bool = False,
     ) -> Product:
         product = Product(
-            id=f"local-{uuid.uuid4()}", name=name, pack_size_value=pack_size_value,
+            id=f"local-{uuid.uuid4()}", name=name, pack_count=pack_count, pack_size_value=pack_size_value,
             pack_size_unit=pack_size_unit, ean=ean, grocy_product_id=grocy_product_id,
             not_in_grocy=not_in_grocy, origin=origin,
         )

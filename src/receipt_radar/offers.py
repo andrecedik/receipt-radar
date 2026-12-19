@@ -30,9 +30,10 @@ from .catalog import CatalogProduct, OfferCoverageSubmission
 from .json_files import read_json, write_json
 from .models import Receipt
 from .offers_kaufland import Offer, OfferPageError
+from .pack_size import describe, in_base_unit, total_size
 from .price_integrity import Verdict, judge
 from .product_resolution import resolve_receipt
-from .products import ProductState
+from .products import Product, ProductState
 from .submissions import Outbox, product_ref
 
 RETAILER = "Kaufland"
@@ -228,12 +229,6 @@ class ProductVerdict(BaseModel):
 
 
 _SIZE = re.compile(r"(\d+(?:,\d+)?)(?:\s*-\s*(\d+(?:,\d+)?))?\s*-?(kg|g|ml|l)\b", re.IGNORECASE)
-_BASE_UNIT = {"g": ("g", 1), "kg": ("g", 1000), "ml": ("ml", 1), "l": ("ml", 1000)}
-
-
-def _in_base_unit(value: Decimal, unit: str) -> tuple[Decimal, str] | None:
-    base = _BASE_UNIT.get(unit.lower())
-    return (value * base[1], base[0]) if base else None
 
 
 def _offer_size(unit_text: str) -> tuple[Decimal, Decimal, str] | None:
@@ -244,12 +239,13 @@ def _offer_size(unit_text: str) -> tuple[Decimal, Decimal, str] | None:
         return None
     low = Decimal(match.group(1).replace(",", "."))
     high = Decimal((match.group(2) or match.group(1)).replace(",", "."))
-    (low, base), (high, _) = _in_base_unit(low, match.group(3)), _in_base_unit(high, match.group(3))
+    (low, base), (high, _) = in_base_unit(low, match.group(3)), in_base_unit(high, match.group(3))
     return low, high, base
 
 
-def _pack_size(value: Decimal | None, unit: str | None) -> tuple[Decimal, str] | None:
-    return _in_base_unit(value, unit) if value is not None and unit else None
+def _pack_size(product: Product | CatalogProduct) -> tuple[Decimal, str] | None:
+    """What the whole pack holds, in g or ml."""
+    return total_size(product.pack_count, product.pack_size_value, product.pack_size_unit)
 
 
 def _catalog_product(key: str, state: ProductState) -> CatalogProduct | None:
@@ -266,10 +262,6 @@ def product_label(key: str, purchases: StorePurchases, state: ProductState) -> s
     """The Product's name, or for a name nobody decided yet, that name."""
     product = state.product(key)
     return product.name if product else sorted(purchases.names)[0]
-
-
-def _amount(value: Decimal) -> str:
-    return f"{value.normalize():f}"
 
 
 def offer_verdicts(
@@ -297,7 +289,7 @@ def offer_verdicts(
         if key in bought and key not in judged:
             judged.add(key)
             product = state.product(key)
-            size = _pack_size(product.pack_size_value, product.pack_size_unit) if product else None
+            size = _pack_size(product) if product else None
             fits = (
                 offer_size is None or size is None or size[1] != offer_size[2]
                 or offer_size[0] <= size[0] <= offer_size[1]
@@ -308,7 +300,7 @@ def offer_verdicts(
         offered = _catalog_product(key, state)
         if offered is None or offered.product_line_id is None:
             continue
-        offered_size = _pack_size(offered.pack_size_value, offered.pack_size_unit)
+        offered_size = _pack_size(offered)
         for other in bought:
             if other in judged:
                 continue
@@ -316,12 +308,12 @@ def offer_verdicts(
             if mine is None or mine.product_line_id != offered.product_line_id:
                 continue
             judged.add(other)
-            my_size = _pack_size(mine.pack_size_value, mine.pack_size_unit)
+            my_size = _pack_size(mine)
             if offered_size is None or my_size is None or offered_size[1] != my_size[1]:
                 add(other, price, comparable=False)
             else:
                 add(other, price / offered_size[0] * my_size[0],
-                    per_unit=f"{_amount(mine.pack_size_value)} {mine.pack_size_unit}")
+                    per_unit=describe(mine.pack_count, mine.pack_size_value, mine.pack_size_unit))
     return results
 
 

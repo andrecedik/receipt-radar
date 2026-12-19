@@ -77,6 +77,26 @@ def test_a_catalog_naming_a_product_it_does_not_define_is_refused(tmp_path, brea
     assert store.load_all()["Kaufland"].catalog_version == "2027-01-04.1"
 
 
+@pytest.mark.parametrize("pack", [
+    {"pack_size_value": "20", "pack_size_unit": "Stück"},
+    {"pack_size_value": "100", "pack_size_unit": None},
+    {"pack_count": 0},
+])
+def test_a_catalog_with_a_pack_size_outside_the_format_is_refused(pack):
+    doc = _fixture()
+    doc["products"][0].update(pack)
+
+    with pytest.raises(CatalogFormatError):
+        parse_catalog(doc)
+
+
+def test_a_catalog_product_without_a_count_is_one_piece():
+    doc = _fixture()
+    doc["products"][0].pop("pack_count", None)
+
+    assert parse_catalog(doc).products[0].pack_count == 1
+
+
 def test_a_saved_catalog_is_kept_per_retailer(tmp_path):
     store = CatalogStore(tmp_path)
     rewe = copy.deepcopy(_fixture())

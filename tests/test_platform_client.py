@@ -137,7 +137,7 @@ def test_a_submission_carries_retailer_name_product_and_price_and_nothing_else(t
     [sent] = platform.received
     assert set(sent) <= {"id", "kind", "retailer", "name", "product", "non_product", "price"}
     assert (sent["retailer"], sent["name"], sent["price"]) == ("Kaufland", "Milka Haselnuss", "0.79")
-    assert sent["product"] == {"local_id": mine.id, "name": "Milka Haselnuss 100 g"}
+    assert sent["product"] == {"local_id": mine.id, "name": "Milka Haselnuss 100 g", "pack_count": 1}
     without_id = json.dumps({k: v for k, v in sent.items() if k != "id"})
     for leaked in (receipt.receipt_id, receipt.store.street, receipt.purchased_at.date().isoformat()):
         assert leaked not in without_id

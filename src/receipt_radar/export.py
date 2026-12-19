@@ -143,6 +143,7 @@ def _product_fields(line, state: ProductState) -> dict:
         "product_key": line.product_key if line.has_product else None,
         "product_name": product.name if product else (line.name if line.status == "implicit" else None),
         "product_status": line.status,
+        "product_pack_count": product.pack_count if product else None,
         "product_pack_size_value": (
             str(product.pack_size_value) if product and product.pack_size_value is not None else None
         ),

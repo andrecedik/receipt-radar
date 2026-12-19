@@ -100,6 +100,21 @@ def test_the_receipts_quantity_is_pushed_as_the_amount(tmp_path):
     assert client.added == [(1, Decimal("2"), Decimal("1.50"), "2026-08-27")]
 
 
+def test_a_pack_of_several_pieces_pushes_the_pieces(tmp_path):
+    ps, gs = ProductStore(tmp_path), GrocyStore(data_dir=tmp_path)
+    crate = ps.create_product(
+        "Coca-Cola (Kiste)", origin="user", pack_count=20, pack_size_value=Decimal("1"), pack_size_unit="l",
+        grocy_product_id=1,
+    )
+    ps.decide_mapping("Kaufland", "Coca-Cola", product_ids=[crate.id], decided_by="user")
+    client = _FakeGrocyClient()
+
+    push_receipt(_receipt("r1", [_line("Coca-Cola", total_price="21.98", quantity="2")]), ps.snapshot(), gs, client)
+
+    # two crates of 20 are 40 bottles at 21.98 / 40 each
+    assert client.added == [(1, Decimal("40"), Decimal("0.5495"), "2026-08-27")]
+
+
 def test_a_receipt_with_an_undecided_name_is_not_ready_and_pushes_nothing(tmp_path):
     ps, gs = ProductStore(tmp_path), GrocyStore(data_dir=tmp_path)
     _map(ps, "Milch", grocy_id=1)

@@ -8,6 +8,8 @@ from decimal import Decimal
 
 from pathlib import Path
 
+import pytest
+
 from fastapi.testclient import TestClient
 
 from receipt_radar.catalog import CatalogStore, origin_hash
@@ -278,6 +280,52 @@ def test_mapping_works_without_grocy_and_grocy_links_need_it(tmp_path, monkeypat
     assert put.status_code == 503
     assert client.get("/api/grocy/search", params={"q": "Milch"}).status_code == 503
     assert client.post("/api/grocy/receipts/r1/retry").status_code == 503
+
+
+def test_a_new_product_takes_a_count_and_the_size_of_one_piece(tmp_path, monkeypatch):
+    client, store, _gs = _grocy_client_app(tmp_path, monkeypatch=monkeypatch)
+    store.save(_receipt_with_one_item("r1", "Coca-Cola", "10.99"))
+
+    res = client.post("/api/mappings", json={"retailer": "Kaufland", "name": "Coca-Cola", "product": {"new_product": {
+        "name": "Coca-Cola (Kiste)", "pack_count": 20, "pack_size_value": "1", "pack_size_unit": "l",
+    }}})
+
+    assert res.status_code == 200
+    [product] = client.get("/api/products").json()
+    assert (product["pack_count"], product["pack_size_value"], product["pack_size_unit"]) == (20, "1", "l")
+
+
+@pytest.mark.parametrize(
+    "pack",
+    [
+        {"pack_size_value": "20", "pack_size_unit": "Stk"},
+        {"pack_size_value": "1"},
+        {"pack_size_unit": "l"},
+        {"pack_count": 0},
+        {"pack_count": 2.5},
+        {"pack_size_value": "0", "pack_size_unit": "l"},
+    ],
+)
+def test_a_pack_size_outside_the_format_is_refused(tmp_path, monkeypatch, pack):
+    client, store, _gs = _grocy_client_app(tmp_path, monkeypatch=monkeypatch)
+    store.save(_receipt_with_one_item("r1", "Coca-Cola", "10.99"))
+
+    res = client.post("/api/mappings", json={
+        "retailer": "Kaufland", "name": "Coca-Cola", "product": {"new_product": {"name": "Coca-Cola", **pack}},
+    })
+
+    assert res.status_code == 422
+    assert _products(tmp_path).all_products() == {}
+
+
+def test_an_edit_that_leaves_a_size_without_a_unit_is_refused(tmp_path, monkeypatch):
+    client, _store, _gs = _grocy_client_app(tmp_path, monkeypatch=monkeypatch)
+    p = _products(tmp_path).create_product("Milch", origin="user")
+
+    res = client.put(f"/api/products/{p.id}", json={"pack_size_value": "1"})
+
+    assert res.status_code == 422
+    assert _products(tmp_path).get_product(p.id).pack_size_value is None
 
 
 def test_the_pending_list_orders_sections_and_counts_them(tmp_path):

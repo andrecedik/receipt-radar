@@ -73,11 +73,11 @@ The Home Assistant integration surface — publishes computed events (e.g. "genu
 _Avoid_: HA integration, HA sensors (when raw-data-export is implied)
 
 **Grocy Stock Push**:
-A one-way write of parsed receipt line items into Grocy's stock/inventory via Grocy's API. In MVP scope, Kaufland-only initially — unlike Cross-Retailer Price Comparison, it needs no new parsers or crowd data, just an API call using data already parsed today.
+A one-way write of parsed receipt line items into Grocy's stock/inventory via Grocy's API. Grocy counts pieces: a line of two crates of 20 bottles adds 40 to its Grocy product, at the line's price divided by 40. In MVP scope, Kaufland-only initially — unlike Cross-Retailer Price Comparison, it needs no new parsers or crowd data, just an API call using data already parsed today.
 _Avoid_: Grocy integration, Grocy sync (implies two-way)
 
 **Product**:
-One specific thing a person can buy, down to its pack size, which it carries (100 g, 80 wipes, a crate of 20 × 0.5 l): the 100 g "Milka Haselnuss" bar and the bigger "Milka Maxx Haselnuss" are two Products, even though Kaufland prints both as "Milka Haselnuss". receipt-radar's own identity for it, independent of how any retailer prints it or how Grocy names it; a Product may carry an optional link to one Grocy product. The Grocy link is the user's own and stays on their installation; the Product itself can come from the Product Catalog. Where known, a Product carries its EAN, which identifies exactly one variety in one pack size.
+One specific thing a person can buy, down to its pack size, which it carries as a count of pieces and the size of one piece (1 × 100 g, 80 wipes, a crate of 20 × 0.5 l): the 100 g "Milka Haselnuss" bar and the bigger "Milka Maxx Haselnuss" are two Products, even though Kaufland prints both as "Milka Haselnuss". receipt-radar's own identity for it, independent of how any retailer prints it or how Grocy names it; a Product may carry an optional link to one Grocy product. The Grocy link is the user's own and stays on their installation; the Product itself can come from the Product Catalog. Where known, a Product carries its EAN, which identifies exactly one variety in one pack size.
 _Avoid_: Item, article, SKU (the retailer's identifier, not ours), Grocy product (when our own Product is meant)
 
 **Product Line**:

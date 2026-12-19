@@ -36,6 +36,7 @@ One document per retailer.
     {
       "id": "p-milka-haselnuss-100g",
       "name": "Milka Haselnuss 100 g",
+      "pack_count": 1,
       "pack_size_value": "100",
       "pack_size_unit": "g",
       "ean": "7622210449283",
@@ -74,7 +75,8 @@ One document per retailer.
 | `catalog_version` | An opaque string that changes whenever the document changes. The client sends it back to ask whether anything changed (see HTTP). |
 | `retailer` | The retailer every receipt name in this document belongs to. |
 | `product_lines` | Product Lines: Products of one brand and variety in different pack sizes. |
-| `products[].pack_size_value`, `pack_size_unit` | The pack size, or both `null` when unknown. The unit is one of `g`, `kg`, `ml`, `l` and `Stück`. |
+| `products[].pack_count` | How many pieces the pack holds: `20` for a crate of 20 bottles. A whole number of 1 or more; `1` when absent. |
+| `products[].pack_size_value`, `pack_size_unit` | The size of one piece (`"0.5"` and `"l"` for a crate of 20 × 0.5 l), or both `null` when unknown or when only the count matters, as for 80 wet wipes. The value is greater than 0. The unit is one of `g`, `kg`, `ml` and `l`. A client refuses a catalog with any other unit, or with only one of the two fields. |
 | `products[].ean` | The EAN, or `null`. |
 | `products[].product_line_id` | The Product Line, or `null`. |
 | `products[].origins` | The SHA-256 (lower-case hex) of each installation-local Product id this catalog Product was accepted from. Never the local id itself. |
@@ -113,6 +115,7 @@ A client sends its queued Mapping Submissions in one document.
       "product": {
         "local_id": "local-0b8e7f6a-5d4c-4b3a-9e2f-1a0b9c8d7e6f",
         "name": "Milka Haselnuss 100 g",
+        "pack_count": 1,
         "pack_size_value": "100",
         "pack_size_unit": "g",
         "ean": null
@@ -154,7 +157,7 @@ There are two kinds of submission.
 A Product is referenced in one of two ways:
 
 - `{ "catalog_id": "…" }` for a Product the catalog already has.
-- `{ "local_id": "local-…", "name": …, "pack_size_value": …, "pack_size_unit": …, "ean": … }` for a Product only the installation knows. The platform stores only the SHA-256 of `local_id` (see Origins and aliases).
+- `{ "local_id": "local-…", "name": …, "pack_count": …, "pack_size_value": …, "pack_size_unit": …, "ean": … }` for a Product only the installation knows, with its pack size as in the catalog document. The platform stores only the SHA-256 of `local_id` (see Origins and aliases).
 
 `id` is a random UUID the client creates for each submission, so the platform can acknowledge submissions one by one.
 

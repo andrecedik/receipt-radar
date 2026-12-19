@@ -20,7 +20,7 @@ from typing import Callable, Literal
 import httpx
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError, model_validator
 
 from . import export as export_mod
 from .grocy import create_grocy_product, push_newly_ready, push_readiness, push_receipt
@@ -40,6 +40,7 @@ from .offers import (
     view_offers,
 )
 from .offers_kaufland import Offer, OfferPageError, fetch_offers, kaufland_store_number
+from .pack_size import PackCount, PackUnit, PieceSize, check_pack_size
 from .parse import is_supported, parse_file
 from .platform_client import PlatformClient, sync
 from .product_migration import ensure_migrated
@@ -64,9 +65,15 @@ class _GrocyChoice(BaseModel):
 
 class _NewProduct(BaseModel):
     name: str
-    pack_size_value: Decimal | None = None
-    pack_size_unit: str | None = None
+    pack_count: PackCount = 1
+    pack_size_value: PieceSize | None = None  # size of one piece
+    pack_size_unit: PackUnit | None = None
     ean: str | None = None
+
+    @model_validator(mode="after")
+    def _pack_size(self) -> "_NewProduct":
+        check_pack_size(self.pack_size_value, self.pack_size_unit)
+        return self
 
 
 class _ProductChoice(BaseModel):
@@ -106,8 +113,9 @@ class _ConflictChoice(BaseModel):
 
 class _ProductEdit(BaseModel):
     name: str | None = None
-    pack_size_value: Decimal | None = None
-    pack_size_unit: str | None = None
+    pack_count: PackCount | None = None
+    pack_size_value: PieceSize | None = None
+    pack_size_unit: PackUnit | None = None
     ean: str | None = None
 
 
@@ -319,7 +327,7 @@ def create_app(
         if choice.new_product is not None:
             new = choice.new_product
             product = product_store.create_product(
-                new.name, origin="user", pack_size_value=new.pack_size_value,
+                new.name, origin="user", pack_count=new.pack_count, pack_size_value=new.pack_size_value,
                 pack_size_unit=new.pack_size_unit, ean=new.ean,
             )
         else:
@@ -540,7 +548,10 @@ def create_app(
     @app.put("/api/products/{product_id}")
     def edit_product(product_id: str, body: _ProductEdit) -> dict:
         _require_product(product_id)
-        product = product_store.update_product(product_id, **body.model_dump(exclude_unset=True))
+        try:
+            product = product_store.update_product(product_id, **body.model_dump(exclude_unset=True))
+        except ValidationError as exc:
+            raise HTTPException(422, detail=exc.errors()[0]["msg"]) from exc
         _export()
         return product.model_dump(mode="json")
 
