@@ -248,6 +248,26 @@ def _offer_size(unit_text: str) -> tuple[Decimal, Decimal, str] | None:
     return low * pieces, high * pieces, base
 
 
+_COUNT = re.compile(r"(?:(\d+)\s*[x×]\s*)?(\d+)(?:\s*-\s*(\d+))?[\s-]*(?:Stück|St\b|Blatt)", re.IGNORECASE)
+
+
+def _offer_counts(unit_text: str) -> list[tuple[int, int]] | None:
+    """The piece counts an offer without a weight or volume can stand for,
+    as ranges: 2 for "je 2-St.-Packg.", 28 to 46 for "je 28 - 46-St.-Packg.",
+    1 for "je Stück". "je Packg. = 20 x 130 Blatt" is 20 rolls or 2,600
+    sheets, depending on what the user counted. None: no count."""
+    if re.fullmatch(r"je\s+Stück", unit_text.strip(), re.IGNORECASE):
+        return [(1, 1)]
+    match = _COUNT.search(unit_text)
+    if not match:
+        return None
+    low, high = int(match.group(2)), int(match.group(3) or match.group(2))
+    if match.group(1) is None:
+        return [(low, high)]
+    packs = int(match.group(1))
+    return [(packs, packs), (packs * low, packs * high)]
+
+
 def _pack_size(product: Product | CatalogProduct) -> tuple[Decimal, str] | None:
     """What the whole pack holds, in g or ml."""
     return total_size(product.pack_count, product.pack_size_value, product.pack_size_unit)
@@ -295,10 +315,12 @@ def offer_verdicts(
             judged.add(key)
             product = state.product(key)
             size = _pack_size(product) if product else None
-            fits = (
-                offer_size is None or size is None or size[1] != offer_size[2]
-                or offer_size[0] <= size[0] <= offer_size[1]
-            )
+            if offer_size is None:
+                # Without a weight or volume, a count of pieces has to match.
+                counts = _offer_counts(offer.unit)
+                fits = counts is None or product is None or any(lo <= product.pack_count <= hi for lo, hi in counts)
+            else:
+                fits = size is None or size[1] != offer_size[2] or offer_size[0] <= size[0] <= offer_size[1]
             add(key, price, comparable=fits)
 
     for key in covered:

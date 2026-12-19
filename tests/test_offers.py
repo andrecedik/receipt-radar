@@ -7,6 +7,8 @@ from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 
+import pytest
+
 from receipt_radar.catalog import CatalogStore
 from receipt_radar.models import LineItem, Receipt, Store
 from receipt_radar.offers import (
@@ -341,6 +343,32 @@ def test_a_multipack_offer_in_grams_counts_every_cup(tmp_path):
     [v] = _verdicts(offer, [cups.id], receipts, tmp_path)
 
     assert (v.comparable, v.verdict.label) == (True, "genuine")
+
+
+@pytest.mark.parametrize(("pieces", "unit", "comparable"), [
+    (80, "je 3 x 80-St.-Packg.", False),  # a triple pack of wipes, not the single pack
+    (80, "je 80-St.-Packg.", True),
+    (20, "je Packg. = 20 x 130 Blatt", True),  # 20 rolls, counted by roll
+    (2600, "je Packg. = 20 x 130 Blatt", True),  # or by sheet
+    (16, "je Packg. = 20 x 130 Blatt", False),
+    (1, "je 2-St.-Schale", False),
+    (2, "je 2-St-Packg.", True),
+    (1, "je Stück", True),
+    (40, "je 28 - 46-St.-Packg.", True),
+    (50, "je 28 - 46-St.-Packg.", False),
+    (1, "je 3-teilig", True),  # not a count of pieces: can't tell, so judged as before
+])
+def test_an_offer_counted_in_pieces_must_match_the_product_count(tmp_path, pieces, unit, comparable):
+    products = ProductStore(tmp_path)
+    product = products.create_product("Feuchttücher", origin="user", pack_count=pieces)
+    products.decide_mapping("Kaufland", "Feuchttücher", decided_by="user", product_ids=[product.id])
+    receipts = _history("Feuchttücher", "1.29", "1.49", "1.49")
+    offer = _offer(number="01234567", title="FEUCHTTÜCHER", subtitle="", unit=unit, price="0.99")
+
+    [v] = _verdicts(offer, [product.id], receipts, tmp_path)
+
+    assert v.comparable is comparable
+    assert (v.verdict is not None) is comparable
 
 
 def test_a_crate_of_the_same_product_line_is_compared_per_crate(tmp_path):
