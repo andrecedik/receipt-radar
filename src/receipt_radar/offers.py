@@ -228,19 +228,24 @@ class ProductVerdict(BaseModel):
     verdict: Verdict | None = None  # None: not comparable, or fewer than two purchases
 
 
-_SIZE = re.compile(r"(\d+(?:,\d+)?)(?:\s*-\s*(\d+(?:,\d+)?))?\s*-?(kg|g|ml|l)\b", re.IGNORECASE)
+_SIZE = re.compile(
+    r"(?:(\d+)\s*[x×]\s*)?(\d+(?:,\d+)?)(?:\s*-\s*(\d+(?:,\d+)?))?\s*-?(kg|g|ml|l)\b", re.IGNORECASE,
+)
 
 
 def _offer_size(unit_text: str) -> tuple[Decimal, Decimal, str] | None:
-    """The pack size range an offer names, e.g. 218 to 250 g for
-    "je 218 - 250-g-Tafel", in g or ml."""
+    """The size range of the whole pack an offer names, in g or ml: 218 to
+    250 g for "je 218 - 250-g-Tafel", 10,000 ml for a crate written
+    "je Ka. 20 x 0,5-l-Fl.". "je 8 St. = 400-g-Packg." already names the
+    whole pack."""
     match = _SIZE.search(unit_text)
     if not match:
         return None
-    low = Decimal(match.group(1).replace(",", "."))
-    high = Decimal((match.group(2) or match.group(1)).replace(",", "."))
-    (low, base), (high, _) = in_base_unit(low, match.group(3)), in_base_unit(high, match.group(3))
-    return low, high, base
+    pieces = int(match.group(1) or 1)
+    low = Decimal(match.group(2).replace(",", "."))
+    high = Decimal((match.group(3) or match.group(2)).replace(",", "."))
+    (low, base), (high, _) = in_base_unit(low, match.group(4)), in_base_unit(high, match.group(4))
+    return low * pieces, high * pieces, base
 
 
 def _pack_size(product: Product | CatalogProduct) -> tuple[Decimal, str] | None:

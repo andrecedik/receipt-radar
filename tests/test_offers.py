@@ -301,6 +301,48 @@ def test_a_crate_is_not_judged_at_the_price_of_one_bottle(tmp_path):
     assert (v.comparable, v.verdict) == (False, None)
 
 
+def test_a_crate_offer_is_judged_against_crate_prices(tmp_path):
+    products = ProductStore(tmp_path)
+    crate = products.create_product(
+        "Coca-Cola (Kiste)", origin="user", pack_count=20, pack_size_value=Decimal("0.5"), pack_size_unit="l",
+    )
+    products.decide_mapping("Kaufland", "Coca-Cola", decided_by="user", product_ids=[crate.id])
+    receipts = _history("Coca-Cola", "9.99", "10.99", "10.99")
+    offer = _offer(number="01234567", title="COCA-COLA", subtitle="Cola", unit="je Ka. 20 x 0,5-l-Fl.", price="8.99")
+
+    [v] = _verdicts(offer, [crate.id], receipts, tmp_path)
+
+    assert (v.comparable, v.compared_price, v.verdict.label) == (True, Decimal("8.99"), "genuine")
+
+
+def test_a_single_bottle_is_not_judged_against_a_crate_offer(tmp_path):
+    products = ProductStore(tmp_path)
+    bottle = products.create_product(
+        "Coca-Cola 0,5 l", origin="user", pack_size_value=Decimal("0.5"), pack_size_unit="l",
+    )
+    products.decide_mapping("Kaufland", "Coca-Cola", decided_by="user", product_ids=[bottle.id])
+    receipts = _history("Coca-Cola", "1.29", "1.49", "1.49")
+    offer = _offer(number="01234567", title="COCA-COLA", subtitle="Cola", unit="je Packg. 6 x 0,5-l-PET-Fl.", price="3.96")
+
+    [v] = _verdicts(offer, [bottle.id], receipts, tmp_path)
+
+    assert (v.comparable, v.verdict) == (False, None)
+
+
+def test_a_multipack_offer_in_grams_counts_every_cup(tmp_path):
+    products = ProductStore(tmp_path)
+    cups = products.create_product(
+        "Müller Doppel-Decker 4er", origin="user", pack_count=4, pack_size_value=Decimal("125"), pack_size_unit="g",
+    )
+    products.decide_mapping("Kaufland", "Müller Doppel-Decker", decided_by="user", product_ids=[cups.id])
+    receipts = _history("Müller Doppel-Decker", "1.49", "1.49", "1.29")
+    offer = _offer(number="01234567", title="MÜLLER", subtitle="Doppel-Decker", unit="je 4 x 125-g-Becher", price="0.99")
+
+    [v] = _verdicts(offer, [cups.id], receipts, tmp_path)
+
+    assert (v.comparable, v.verdict.label) == (True, "genuine")
+
+
 def test_a_crate_of_the_same_product_line_is_compared_per_crate(tmp_path):
     def cola(doc):
         doc["product_lines"].append({"id": "pl-cola", "name": "Coca-Cola"})
