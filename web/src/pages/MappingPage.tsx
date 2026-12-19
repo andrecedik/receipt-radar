@@ -494,38 +494,40 @@ function FlaggedRow({ item, ctx }: { item: FlaggedName; ctx: PageContext }) {
           {item.purchases.length} purchases &middot; {item.retailer}
         </span>
       </div>
-      {splitting && (
-        <p className="text-sm text-muted-foreground">
-          Click the line between two prices where one Product ends and the next begins, such as a single box and a
-          4-pack. Each part becomes its own Product.
-        </p>
-      )}
-      <div className="flex w-64 flex-col">
-        {rows.map((row, i) => (
-          <div key={row.price}>
-            <div className="flex justify-between py-0.5 text-sm tabular-nums">
-              <span>{fmtMoney(row.price)}</span>
-              <span className="text-muted-foreground">&times;{row.count}</span>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:gap-8">
+        <div className="flex w-64 shrink-0 flex-col">
+          {rows.map((row, i) => (
+            <div key={row.price}>
+              <div className="flex justify-between py-0.5 text-sm tabular-nums">
+                <span>{fmtMoney(row.price)}</span>
+                <span className="text-muted-foreground">&times;{row.count}</span>
+              </div>
+              {splitting && i < rows.length - 1 && (
+                <button
+                  type="button"
+                  aria-label={`Divide between ${row.price.toFixed(2)} and ${rows[i + 1].price.toFixed(2)}`}
+                  aria-pressed={dividers.includes(i)}
+                  onClick={() => toggle(i)}
+                  className="group flex h-4 w-full items-center"
+                >
+                  <span
+                    className={
+                      dividers.includes(i)
+                        ? "h-1 w-full rounded bg-primary"
+                        : "h-1 w-full rounded bg-border group-hover:bg-muted-foreground/40"
+                    }
+                  />
+                </button>
+              )}
             </div>
-            {splitting && i < rows.length - 1 && (
-              <button
-                type="button"
-                aria-label={`Divide between ${row.price.toFixed(2)} and ${rows[i + 1].price.toFixed(2)}`}
-                aria-pressed={dividers.includes(i)}
-                onClick={() => toggle(i)}
-                className="group flex h-4 w-full items-center"
-              >
-                <span
-                  className={
-                    dividers.includes(i)
-                      ? "h-1 w-full rounded bg-primary"
-                      : "h-1 w-full rounded bg-border group-hover:bg-muted-foreground/40"
-                  }
-                />
-              </button>
-            )}
-          </div>
-        ))}
+          ))}
+        </div>
+        {splitting && (
+          <p className="max-w-sm text-sm text-muted-foreground sm:border-l sm:border-border sm:pl-4">
+            Click the line between two prices where one Product ends and the next begins, such as a single box and a
+            4‑pack. Each part becomes its own Product.
+          </p>
+        )}
       </div>
       {splitting &&
         dividers.length > 0 &&
