@@ -106,7 +106,7 @@ def export_web_data(
     # `source_file` is the ingest-time path, which can move or be deleted
     # afterwards -- record whether the PDF was actually copied so the UI can
     # tell "no PDF" apart from "PDF used to exist" instead of trusting the
-    # stale path string (see kaufland-receipts code review finding #6).
+    # stale path string.
     copied = 0
     records = []
     state = state or ProductState()
