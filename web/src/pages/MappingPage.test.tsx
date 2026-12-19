@@ -319,7 +319,7 @@ describe("MappingPage", () => {
     fireEvent.change(screen.getByLabelText("Name of Product 2"), { target: { value: "Toffifee 4er" } })
     fireEvent.change(screen.getByLabelText("Product 2: pieces per pack"), { target: { value: "4" } })
     fireEvent.change(screen.getByLabelText("Product 2: size per piece"), { target: { value: "125" } })
-    expect(screen.getByText("Product 2 needs a unit for its size.")).toBeTruthy()
+    expect(screen.getByText("Product 2 needs a unit for its size, or leave the size empty.")).toBeTruthy()
     fireEvent.change(screen.getByLabelText("Product 2: unit"), { target: { value: "g" } })
     expect(save.disabled).toBe(false)
     fireEvent.click(save)
@@ -356,6 +356,39 @@ describe("MappingPage", () => {
     expect(screen.getByRole("button", { name: "Divide between 0.99 and 4.79" }).getAttribute("aria-pressed")).toBe("false")
   })
 
+  it("saves a split Product with a count and no size", async () => {
+    mockFetch({
+      "GET /api/mappings/pending": [toffifee(["0.99", "4.69"]), pending()],
+      "GET /api/grocy/settings": grocy(false),
+      "GET /api/products": [],
+      "POST /api/mappings/splits": { pushed_receipt_ids: [] },
+    })
+    render(<MappingPage />, { wrapper: MemoryRouter })
+    await waitFor(() => expect(screen.getByText("Toffifee")).toBeTruthy())
+
+    fireEvent.click(screen.getByRole("button", { name: 'Split "Toffifee"' }))
+    fireEvent.click(screen.getByRole("button", { name: "Divide between 0.99 and 4.69" }))
+    expect(screen.getByLabelText("Product 1: size per piece").getAttribute("placeholder")).toBe(
+      "Size per piece (optional)",
+    )
+    fireEvent.change(screen.getByLabelText("Name of Product 1"), { target: { value: "Toffifee" } })
+    fireEvent.change(screen.getByLabelText("Name of Product 2"), { target: { value: "Toffifee (4+1)" } })
+    fireEvent.change(screen.getByLabelText("Product 2: pieces per pack"), { target: { value: "5" } })
+    fireEvent.change(screen.getByLabelText("Product 1: size per piece"), { target: { value: "1" } })
+    expect(screen.getByText("Product 1 needs a unit for its size, or leave the size empty.")).toBeTruthy()
+    fireEvent.change(screen.getByLabelText("Product 1: size per piece"), { target: { value: "" } })
+    fireEvent.click(screen.getByRole("button", { name: 'Save the split of "Toffifee"' }))
+
+    await waitFor(() =>
+      expect(postedBody("/api/mappings/splits")).toMatchObject({
+        products: [
+          { new_product: { name: "Toffifee" } },
+          { new_product: { name: "Toffifee (4+1)", pack_count: 5 } },
+        ],
+      }),
+    )
+  })
+
   it("takes a size per piece with a comma", async () => {
     mockFetch({
       "GET /api/mappings/pending": [MILCH, pending()],
@@ -368,7 +401,7 @@ describe("MappingPage", () => {
 
     fireEvent.click(screen.getByRole("button", { name: 'New Product for "Milch"' }))
     fireEvent.change(screen.getByLabelText("Size per piece"), { target: { value: "0,5" } })
-    expect(screen.getByText("The Product needs a unit for its size.")).toBeTruthy()
+    expect(screen.getByText("The Product needs a unit for its size, or leave the size empty.")).toBeTruthy()
     fireEvent.change(screen.getByLabelText("Unit"), { target: { value: "l" } })
     fireEvent.click(screen.getByRole("button", { name: 'Save "Milch"' }))
 

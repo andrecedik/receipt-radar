@@ -203,8 +203,8 @@ function draftProblem(draft: NewProductDraft, grocyConnected: boolean): string |
   if (draft.name.trim() === "") return "needs a name"
   if (!/^\d+$/.test(draft.packCount.trim()) || Number(draft.packCount) < 1) return "needs a count of 1 or more"
   if (size !== "" && !(Number(size) > 0)) return "needs a size greater than 0"
-  if (size !== "" && draft.packUnit === "") return "needs a unit for its size"
-  if (size === "" && draft.packUnit !== "") return "needs a size for its unit"
+  if (size !== "" && draft.packUnit === "") return "needs a unit for its size, or leave the size empty"
+  if (size === "" && draft.packUnit !== "") return "needs a size for its unit, or no unit"
   if (grocyConnected && draft.grocy === null) return "needs a Grocy choice"
   return null
 }
@@ -263,9 +263,9 @@ function NewProductFields({
         <span className="text-sm text-muted-foreground">pcs &times;</span>
         <Input
           aria-label={label("size per piece")}
-          placeholder="Size per piece"
+          placeholder="Size per piece (optional)"
           inputMode="decimal"
-          className="w-32"
+          className="w-48"
           value={draft.packValue}
           onChange={(e) => onChange({ ...draft, packValue: e.target.value })}
         />
