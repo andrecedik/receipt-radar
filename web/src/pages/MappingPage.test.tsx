@@ -389,6 +389,29 @@ describe("MappingPage", () => {
     )
   })
 
+  it("cancelling a Product form closes it and drops what was typed", async () => {
+    mockFetch({
+      "GET /api/mappings/pending": [MILCH, pending()],
+      "GET /api/grocy/settings": grocy(false),
+      "GET /api/products": [],
+    })
+    render(<MappingPage />, { wrapper: MemoryRouter })
+    await waitFor(() => expect(screen.getByText("Milch")).toBeTruthy())
+
+    fireEvent.click(screen.getByRole("button", { name: 'New Product for "Milch"' }))
+    fireEvent.change(screen.getByLabelText("Product name"), { target: { value: "Butter" } })
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+    expect(screen.queryByRole("button", { name: 'Save "Milch"' })).toBeNull()
+
+    fireEvent.click(screen.getByRole("button", { name: 'New Product for "Milch"' }))
+    expect((screen.getByLabelText("Product name") as HTMLInputElement).value).toBe("Milch")
+
+    fireEvent.click(screen.getByRole("button", { name: 'Existing Product for "Milch"' }))
+    expect(screen.getByPlaceholderText("Search your Products...")).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+    expect(screen.queryByPlaceholderText("Search your Products...")).toBeNull()
+  })
+
   it("takes a size per piece with a comma", async () => {
     mockFetch({
       "GET /api/mappings/pending": [MILCH, pending()],

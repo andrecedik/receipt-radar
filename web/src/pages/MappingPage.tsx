@@ -325,6 +325,16 @@ function ProductChooser({
   const [mode, setMode] = useState<"none" | "existing" | "new">("none")
   const [draft, setDraft] = useState(() => newDraft(receiptName))
   const problem = draftProblem(draft, ctx.grocyConnected)
+  // Closing either form drops what was typed, as Cancel does in the split.
+  const close = () => {
+    setMode("none")
+    setDraft(newDraft(receiptName))
+  }
+  const cancel = (
+    <Button size="sm" variant="ghost" disabled={busy} onClick={close}>
+      Cancel
+    </Button>
+  )
 
   return (
     <div className="flex flex-col gap-2">
@@ -338,7 +348,7 @@ function ProductChooser({
           size="sm"
           variant={mode === "existing" ? "default" : "outline"}
           aria-label={`Existing Product for "${receiptName}"`}
-          onClick={() => setMode(mode === "existing" ? "none" : "existing")}
+          onClick={() => (mode === "existing" ? close() : setMode("existing"))}
         >
           Existing Product
         </Button>
@@ -346,14 +356,17 @@ function ProductChooser({
           size="sm"
           variant={mode === "new" ? "default" : "outline"}
           aria-label={`New Product for "${receiptName}"`}
-          onClick={() => setMode(mode === "new" ? "none" : "new")}
+          onClick={() => (mode === "new" ? close() : setMode("new"))}
         >
           New Product
         </Button>
         {extraActions}
       </div>
       {mode === "existing" && (
-        <ProductSearch products={ctx.products} onPick={(p) => !busy && onSubmit({ product_id: p.id })} />
+        <div className="flex flex-col items-start gap-2">
+          <ProductSearch products={ctx.products} onPick={(p) => !busy && onSubmit({ product_id: p.id })} />
+          {cancel}
+        </div>
       )}
       {mode === "new" && (
         <div className="flex flex-col gap-2">
@@ -368,6 +381,7 @@ function ProductChooser({
               {busy && <LoaderCircle className="animate-spin" />}
               Save
             </Button>
+            {cancel}
             <MissingHint text={problem && `The Product ${problem}.`} />
           </div>
         </div>
