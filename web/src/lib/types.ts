@@ -27,6 +27,7 @@ export interface LineItem {
   product_key?: string | null
   product_name?: string | null
   product_status?: "decided" | "implicit" | "ambiguous" | "non_product"
+  product_pack_count?: number | null
   product_pack_size_value?: string | null
   product_pack_size_unit?: string | null
 }

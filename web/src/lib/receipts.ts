@@ -243,10 +243,16 @@ export function itemPath(key: string): string {
   return `/items/${encodeURIComponent(key)}`
 }
 
-/** "100 g", or null when a Product has no pack size. */
-export function fmtPackSize(value: string | null | undefined, unit: string | null | undefined): string | null {
-  if (!value) return null
-  return `${Number(value)} ${unit ?? ""}`.trim()
+/** "100 g", "20 × 1 l" or "80 pieces"; null when a Product has no pack size. */
+export function fmtPackSize(
+  value: string | null | undefined,
+  unit: string | null | undefined,
+  count: number | null | undefined = 1,
+): string | null {
+  const size = value && unit ? `${Number(value)} ${unit}` : null
+  const pieces = count ?? 1
+  if (pieces === 1) return size
+  return size ? `${pieces} × ${size}` : `${pieces} pieces`
 }
 
 /**
@@ -269,7 +275,7 @@ export function itemPriceHistory(): Map<string, ProductHistory> {
         entry = {
           key,
           name: li.product_name ?? li.name,
-          packSize: fmtPackSize(li.product_pack_size_value, li.product_pack_size_unit),
+          packSize: fmtPackSize(li.product_pack_size_value, li.product_pack_size_unit, li.product_pack_count),
           receiptNames: [],
           observations: [],
           priceMin: price,

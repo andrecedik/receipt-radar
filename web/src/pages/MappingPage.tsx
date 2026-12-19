@@ -21,6 +21,7 @@ import {
   decideName,
   fetchPendingMappings,
   fetchProducts,
+  PACK_UNITS,
   previewSplit,
   priceRows,
   setGrocyLink,
@@ -30,6 +31,7 @@ import {
   type ConflictSide,
   type FlaggedName,
   type GrocyChoice,
+  type PackUnit,
   type PendingMappings,
   type ProductChoice,
   type ProductSummary,
@@ -71,7 +73,7 @@ function useAction(onDone: () => Promise<void>) {
 }
 
 function productLabel(p: ProductSummary): string {
-  const packSize = fmtPackSize(p.pack_size_value, p.pack_size_unit)
+  const packSize = fmtPackSize(p.pack_size_value, p.pack_size_unit, p.pack_count)
   const pack = packSize ? ` ${packSize}` : ""
   const range =
     p.price_min !== null && p.price_max !== null
@@ -176,29 +178,53 @@ function GrocyField({ value, onChange }: { value: GrocyChoice | null; onChange: 
   )
 }
 
+/** A new Product as the user types it: a count of pieces, and the size of
+ * one piece (see CONTEXT.md's Product term). */
 interface NewProductDraft {
   name: string
+  packCount: string
   packValue: string
-  packUnit: string
+  packUnit: PackUnit | ""
   grocy: GrocyChoice | null
 }
 
 function newDraft(name: string): NewProductDraft {
-  return { name, packValue: "", packUnit: "", grocy: null }
+  return { name, packCount: "1", packValue: "", packUnit: "", grocy: null }
 }
 
-function draftReady(draft: NewProductDraft, grocyConnected: boolean): boolean {
-  return draft.name.trim() !== "" && (!grocyConnected || draft.grocy !== null)
+/** "0,5" as well as "0.5". */
+function sizeText(draft: NewProductDraft): string {
+  return draft.packValue.trim().replace(",", ".")
+}
+
+/** What the draft still lacks, as "needs a name", or null when it can be saved. */
+function draftProblem(draft: NewProductDraft, grocyConnected: boolean): string | null {
+  const size = sizeText(draft)
+  if (draft.name.trim() === "") return "needs a name"
+  if (!/^\d+$/.test(draft.packCount.trim()) || Number(draft.packCount) < 1) return "needs a count of 1 or more"
+  if (size !== "" && !(Number(size) > 0)) return "needs a size greater than 0"
+  if (size !== "" && draft.packUnit === "") return "needs a unit for its size"
+  if (size === "" && draft.packUnit !== "") return "needs a size for its unit"
+  if (grocyConnected && draft.grocy === null) return "needs a Grocy choice"
+  return null
 }
 
 function draftChoice(draft: NewProductDraft): ProductChoice {
-  const pack = draft.packValue.trim()
-    ? { pack_size_value: draft.packValue.trim(), pack_size_unit: draft.packUnit.trim() || undefined }
-    : {}
+  const count = Number(draft.packCount)
+  const size = sizeText(draft)
   return {
-    new_product: { name: draft.name.trim(), ...pack },
+    new_product: {
+      name: draft.name.trim(),
+      ...(count > 1 ? { pack_count: count } : {}),
+      ...(size && draft.packUnit ? { pack_size_value: size, pack_size_unit: draft.packUnit } : {}),
+    },
     ...(draft.grocy ? { grocy: draft.grocy } : {}),
   }
+}
+
+/** Why a Save button is disabled, next to it. */
+function MissingHint({ text }: { text: string | null }) {
+  return text ? <span className="text-sm text-muted-foreground">{text}</span> : null
 }
 
 function NewProductFields({
@@ -206,12 +232,16 @@ function NewProductFields({
   onChange,
   grocyConnected,
   nameLabel = "Product name",
+  fieldPrefix,
 }: {
   draft: NewProductDraft
   onChange: (d: NewProductDraft) => void
   grocyConnected: boolean
   nameLabel?: string
+  fieldPrefix?: string
 }) {
+  const label = (field: string) =>
+    fieldPrefix ? `${fieldPrefix}: ${field}` : field.charAt(0).toUpperCase() + field.slice(1)
   return (
     <div className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2">
@@ -223,20 +253,35 @@ function NewProductFields({
           onChange={(e) => onChange({ ...draft, name: e.target.value })}
         />
         <Input
-          aria-label="Pack size"
-          placeholder="Pack size"
+          aria-label={label("pieces per pack")}
+          title="Pieces per pack"
+          inputMode="numeric"
+          className="w-16"
+          value={draft.packCount}
+          onChange={(e) => onChange({ ...draft, packCount: e.target.value })}
+        />
+        <span className="text-sm text-muted-foreground">pcs &times;</span>
+        <Input
+          aria-label={label("size per piece")}
+          placeholder="Size per piece"
           inputMode="decimal"
-          className="w-24"
+          className="w-32"
           value={draft.packValue}
           onChange={(e) => onChange({ ...draft, packValue: e.target.value })}
         />
-        <Input
-          aria-label="Pack size unit"
-          placeholder="g, ml, Stk"
-          className="w-20"
+        <select
+          aria-label={label("unit")}
+          className="h-9 rounded-md border border-input bg-transparent px-2 text-sm"
           value={draft.packUnit}
-          onChange={(e) => onChange({ ...draft, packUnit: e.target.value })}
-        />
+          onChange={(e) => onChange({ ...draft, packUnit: e.target.value as PackUnit | "" })}
+        >
+          <option value="">Unit</option>
+          {PACK_UNITS.map((u) => (
+            <option key={u} value={u}>
+              {u}
+            </option>
+          ))}
+        </select>
       </div>
       {grocyConnected && <GrocyField value={draft.grocy} onChange={(grocy) => onChange({ ...draft, grocy })} />}
     </div>
@@ -279,6 +324,7 @@ function ProductChooser({
 }) {
   const [mode, setMode] = useState<"none" | "existing" | "new">("none")
   const [draft, setDraft] = useState(() => newDraft(receiptName))
+  const problem = draftProblem(draft, ctx.grocyConnected)
 
   return (
     <div className="flex flex-col gap-2">
@@ -312,16 +358,17 @@ function ProductChooser({
       {mode === "new" && (
         <div className="flex flex-col gap-2">
           <NewProductFields draft={draft} onChange={setDraft} grocyConnected={ctx.grocyConnected} />
-          <div>
+          <div className="flex flex-wrap items-center gap-2">
             <Button
               size="sm"
               aria-label={`Save "${receiptName}"`}
-              disabled={busy || !draftReady(draft, ctx.grocyConnected)}
+              disabled={busy || problem !== null}
               onClick={() => onSubmit(draftChoice(draft))}
             >
               {busy && <LoaderCircle className="animate-spin" />}
               Save
             </Button>
+            <MissingHint text={problem && `The Product ${problem}.`} />
           </div>
         </div>
       )}
@@ -394,6 +441,7 @@ type SlotChoice = { existing: string } | { draft: NewProductDraft }
 function FlaggedRow({ item, ctx }: { item: FlaggedName; ctx: PageContext }) {
   const { busy, error, run } = useAction(ctx.onDone)
   const rows = priceRows(item.purchases.map((p) => p.price))
+  const [splitting, setSplitting] = useState(false)
   const [dividers, setDividers] = useState<number[]>([])
   const [slots, setSlots] = useState<SlotChoice[]>([])
   const segments = previewSplit(rows, dividers)
@@ -411,13 +459,21 @@ function FlaggedRow({ item, ctx }: { item: FlaggedName; ctx: PageContext }) {
     })
 
   const toggle = (i: number) => setDividers((d) => (d.includes(i) ? d.filter((x) => x !== i) : [...d, i]))
-  const ready =
-    dividers.length > 0 &&
-    segments.every((_, i) => {
+  const cancel = () => {
+    setSplitting(false)
+    setDividers([])
+    setSlots([])
+  }
+  const missing = (() => {
+    if (dividers.length === 0) return "Place at least one divider."
+    for (const [i] of segments.entries()) {
       const slot = slotAt(i)
-      return "existing" in slot || draftReady(slot.draft, ctx.grocyConnected)
-    })
-  const submit = () =>
+      const problem = "draft" in slot ? draftProblem(slot.draft, ctx.grocyConnected) : null
+      if (problem) return `Product ${i + 1} ${problem}.`
+    }
+    return null
+  })()
+  const save = () =>
     run(() =>
       splitName(
         item.retailer,
@@ -438,6 +494,12 @@ function FlaggedRow({ item, ctx }: { item: FlaggedName; ctx: PageContext }) {
           {item.purchases.length} purchases &middot; {item.retailer}
         </span>
       </div>
+      {splitting && (
+        <p className="text-sm text-muted-foreground">
+          Click the line between two prices where one Product ends and the next begins, such as a single box and a
+          4-pack. Each part becomes its own Product.
+        </p>
+      )}
       <div className="flex w-64 flex-col">
         {rows.map((row, i) => (
           <div key={row.price}>
@@ -445,7 +507,7 @@ function FlaggedRow({ item, ctx }: { item: FlaggedName; ctx: PageContext }) {
               <span>{fmtMoney(row.price)}</span>
               <span className="text-muted-foreground">&times;{row.count}</span>
             </div>
-            {i < rows.length - 1 && (
+            {splitting && i < rows.length - 1 && (
               <button
                 type="button"
                 aria-label={`Divide between ${row.price.toFixed(2)} and ${rows[i + 1].price.toFixed(2)}`}
@@ -465,13 +527,14 @@ function FlaggedRow({ item, ctx }: { item: FlaggedName; ctx: PageContext }) {
           </div>
         ))}
       </div>
-      {dividers.length > 0 &&
+      {splitting &&
+        dividers.length > 0 &&
         segments.map((seg, i) => {
           const slot = slotAt(i)
           return (
             <div key={i} className="flex flex-col gap-2 rounded border border-border p-2">
               <span className="text-sm text-muted-foreground">
-                {seg.count} purchase{seg.count === 1 ? "" : "s"}, {fmtPriceRange(seg.min, seg.max)}
+                Product {i + 1}: {seg.count} purchase{seg.count === 1 ? "" : "s"}, {fmtPriceRange(seg.min, seg.max)}
               </span>
               {existing.length > 0 && (
                 <select
@@ -496,25 +559,45 @@ function FlaggedRow({ item, ctx }: { item: FlaggedName; ctx: PageContext }) {
                   onChange={(d) => setSlot(i, { draft: d })}
                   grocyConnected={ctx.grocyConnected}
                   nameLabel={`Name of Product ${i + 1}`}
+                  fieldPrefix={`Product ${i + 1}`}
                 />
               )}
             </div>
           )
         })}
-      <div className="flex flex-wrap gap-2">
-        <Button size="sm" aria-label={`Split "${item.name}"`} disabled={busy || !ready} onClick={submit}>
-          {busy && <LoaderCircle className="animate-spin" />}
-          Split
-        </Button>
-        <Button
-          size="sm"
-          variant="ghost"
-          aria-label={`Keep "${item.name}" as one Product`}
-          disabled={busy}
-          onClick={() => run(() => confirmSingle(item.retailer, item.name))}
-        >
-          Keep as one Product
-        </Button>
+      <div className="flex flex-wrap items-center gap-2">
+        {splitting ? (
+          <>
+            <Button
+              size="sm"
+              aria-label={`Save the split of "${item.name}"`}
+              disabled={busy || missing !== null}
+              onClick={save}
+            >
+              {busy && <LoaderCircle className="animate-spin" />}
+              Save
+            </Button>
+            <Button size="sm" variant="ghost" disabled={busy} onClick={cancel}>
+              Cancel
+            </Button>
+            <MissingHint text={missing} />
+          </>
+        ) : (
+          <>
+            <Button size="sm" aria-label={`Split "${item.name}"`} onClick={() => setSplitting(true)}>
+              Split
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              aria-label={`Keep "${item.name}" as one Product`}
+              disabled={busy}
+              onClick={() => run(() => confirmSingle(item.retailer, item.name))}
+            >
+              Keep as one Product
+            </Button>
+          </>
+        )}
       </div>
       <RowError error={error} />
     </div>

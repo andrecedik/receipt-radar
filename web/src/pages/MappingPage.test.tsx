@@ -27,6 +27,7 @@ function product(overrides: Partial<ProductSummary>): ProductSummary {
   return {
     id: "local-1",
     name: "Product",
+    pack_count: 1,
     pack_size_value: null,
     pack_size_unit: null,
     ean: null,
@@ -283,20 +284,20 @@ describe("MappingPage", () => {
     )
   })
 
+  const toffifee = (prices: string[]) =>
+    pending({
+      flagged: [{
+        retailer: "Kaufland", name: "Toffifee", product_ids: [],
+        purchases: prices.map((price, i) => ({
+          receipt_id: `t${i}`, index: 0, purchased_at: "2026-11-01T10:00:00", price,
+        })),
+      }],
+      count: 1,
+    })
+
   it("splits a flagged name at a divider and previews each Product", async () => {
     mockFetch({
-      "GET /api/mappings/pending": [
-        pending({
-          flagged: [{
-            retailer: "Kaufland", name: "Toffifee", product_ids: [],
-            purchases: ["0.99", "0.99", "4.79"].map((price, i) => ({
-              receipt_id: `t${i}`, index: 0, purchased_at: "2026-11-01T10:00:00", price,
-            })),
-          }],
-          count: 1,
-        }),
-        pending(),
-      ],
+      "GET /api/mappings/pending": [toffifee(["0.99", "0.99", "4.79"]), pending()],
       "GET /api/grocy/settings": grocy(false),
       "GET /api/products": [],
       "POST /api/mappings/splits": { pushed_receipt_ids: [] },
@@ -304,22 +305,76 @@ describe("MappingPage", () => {
     render(<MappingPage />, { wrapper: MemoryRouter })
     await waitFor(() => expect(screen.getByText("Toffifee")).toBeTruthy())
 
-    const split = screen.getByRole("button", { name: 'Split "Toffifee"' }) as HTMLButtonElement
-    expect(split.disabled).toBe(true) // no divider yet
+    expect(screen.queryByRole("button", { name: "Divide between 0.99 and 4.79" })).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: 'Split "Toffifee"' }))
+    const save = screen.getByRole("button", { name: 'Save the split of "Toffifee"' }) as HTMLButtonElement
+    expect(save.disabled).toBe(true)
+    expect(screen.getByText("Place at least one divider.")).toBeTruthy()
+
     fireEvent.click(screen.getByRole("button", { name: "Divide between 0.99 and 4.79" }))
-    expect(screen.getByText("2 purchases, 0.99 EUR")).toBeTruthy()
-    expect(screen.getByText("1 purchase, 4.79 EUR")).toBeTruthy()
-    expect(split.disabled).toBe(true) // each new Product needs a name
+    expect(screen.getByText("Product 1: 2 purchases, 0.99 EUR")).toBeTruthy()
+    expect(screen.getByText("Product 2: 1 purchase, 4.79 EUR")).toBeTruthy()
+    expect(screen.getByText("Product 1 needs a name.")).toBeTruthy()
     fireEvent.change(screen.getByLabelText("Name of Product 1"), { target: { value: "Toffifee 125 g" } })
-    fireEvent.change(screen.getByLabelText("Name of Product 2"), { target: { value: "Toffifee 400 g" } })
-    fireEvent.click(split)
+    fireEvent.change(screen.getByLabelText("Name of Product 2"), { target: { value: "Toffifee 4er" } })
+    fireEvent.change(screen.getByLabelText("Product 2: pieces per pack"), { target: { value: "4" } })
+    fireEvent.change(screen.getByLabelText("Product 2: size per piece"), { target: { value: "125" } })
+    expect(screen.getByText("Product 2 needs a unit for its size.")).toBeTruthy()
+    fireEvent.change(screen.getByLabelText("Product 2: unit"), { target: { value: "g" } })
+    expect(save.disabled).toBe(false)
+    fireEvent.click(save)
 
     await waitFor(() =>
       expect(postedBody("/api/mappings/splits")).toEqual({
         retailer: "Kaufland",
         name: "Toffifee",
-        products: [{ new_product: { name: "Toffifee 125 g" } }, { new_product: { name: "Toffifee 400 g" } }],
+        products: [
+          { new_product: { name: "Toffifee 125 g" } },
+          { new_product: { name: "Toffifee 4er", pack_count: 4, pack_size_value: "125", pack_size_unit: "g" } },
+        ],
         boundaries: ["2.89"],
+      }),
+    )
+  })
+
+  it("cancelling a split goes back to the plain price list", async () => {
+    mockFetch({
+      "GET /api/mappings/pending": [toffifee(["0.99", "4.79"])],
+      "GET /api/grocy/settings": grocy(false),
+      "GET /api/products": [],
+    })
+    render(<MappingPage />, { wrapper: MemoryRouter })
+    await waitFor(() => expect(screen.getByText("Toffifee")).toBeTruthy())
+
+    fireEvent.click(screen.getByRole("button", { name: 'Split "Toffifee"' }))
+    fireEvent.click(screen.getByRole("button", { name: "Divide between 0.99 and 4.79" }))
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+
+    expect(screen.queryByRole("button", { name: "Divide between 0.99 and 4.79" })).toBeNull()
+    expect(screen.queryByLabelText("Name of Product 1")).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: 'Split "Toffifee"' }))
+    expect(screen.getByRole("button", { name: "Divide between 0.99 and 4.79" }).getAttribute("aria-pressed")).toBe("false")
+  })
+
+  it("takes a size per piece with a comma", async () => {
+    mockFetch({
+      "GET /api/mappings/pending": [MILCH, pending()],
+      "GET /api/grocy/settings": grocy(false),
+      "GET /api/products": [],
+      "POST /api/mappings": { pushed_receipt_ids: [] },
+    })
+    render(<MappingPage />, { wrapper: MemoryRouter })
+    await waitFor(() => expect(screen.getByText("Milch")).toBeTruthy())
+
+    fireEvent.click(screen.getByRole("button", { name: 'New Product for "Milch"' }))
+    fireEvent.change(screen.getByLabelText("Size per piece"), { target: { value: "0,5" } })
+    expect(screen.getByText("The Product needs a unit for its size.")).toBeTruthy()
+    fireEvent.change(screen.getByLabelText("Unit"), { target: { value: "l" } })
+    fireEvent.click(screen.getByRole("button", { name: 'Save "Milch"' }))
+
+    await waitFor(() =>
+      expect(postedBody("/api/mappings")).toMatchObject({
+        product: { new_product: { name: "Milch", pack_size_value: "0.5", pack_size_unit: "l" } },
       }),
     )
   })

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest"
-import { itemPriceHistory, receipts } from "@/lib/receipts"
+import { fmtPackSize, itemPriceHistory, receipts } from "@/lib/receipts"
 import type { LineItem, Receipt } from "@/lib/types"
 
 function line(name: string, price: string, product: Partial<LineItem> = {}): LineItem {
@@ -77,5 +77,16 @@ describe("itemPriceHistory per Product", () => {
     )
 
     expect(itemPriceHistory().size).toBe(0)
+  })
+})
+
+describe("fmtPackSize", () => {
+  it.each([
+    ["100", "g", 1, "100 g"],
+    ["1.000", "l", 20, "20 × 1 l"],
+    [null, null, 80, "80 pieces"],
+    [null, null, 1, null],
+  ])("reads %s %s in packs of %s as %s", (value, unit, count, expected) => {
+    expect(fmtPackSize(value, unit, count)).toBe(expected)
   })
 })

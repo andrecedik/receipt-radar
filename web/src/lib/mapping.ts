@@ -5,8 +5,9 @@
 export interface ProductSummary {
   id: string
   name: string
+  pack_count: number
   pack_size_value: string | null
-  pack_size_unit: string | null
+  pack_size_unit: PackUnit | null
   ean: string | null
   grocy_product_id: number | null
   not_in_grocy: boolean
@@ -71,10 +72,15 @@ export type GrocyChoice =
   | { kind: "create"; name?: string }
   | { kind: "not_in_grocy" }
 
+/** The units a piece's size can have (see docs/catalog-format.md). */
+export const PACK_UNITS = ["g", "kg", "ml", "l"] as const
+export type PackUnit = (typeof PACK_UNITS)[number]
+
 export interface NewProduct {
   name: string
+  pack_count?: number
   pack_size_value?: string
-  pack_size_unit?: string
+  pack_size_unit?: PackUnit
 }
 
 export interface ProductChoice {
